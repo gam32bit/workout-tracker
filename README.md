@@ -10,7 +10,7 @@ A lightweight, mobile-first PWA for tracking gym workouts and monitoring progres
 - **Progress charts** — Visualize trends for any exercise over time with per-exercise history graphs
 - **Workout history** — Browse all past sessions; view full details for any workout, or delete one
 - **Past workout logging** — Optionally backfill sessions with a custom date
-- **Workout templates** — Built-in templates for Push + Legs, Pull + Core, and Full Body; templates auto-update based on your last session for that type
+- **Workout templates** — Built-in templates for Push + Legs, Pull + Core, and Full Body; templates auto-update based on your last session for that type. Swipe left (or tap Edit) to delete a workout type; its past sessions stay in your history
 - **Exercise types** — Supports weighted (lbs/kg), reps-only, and timed exercises
 - **Flexible sets** — Three sets per exercise by default, with extra sets available on demand
 - **Undo last set** — Remove the most recently logged set while mid-session

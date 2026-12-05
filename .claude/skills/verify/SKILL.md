@@ -37,5 +37,14 @@ Drive with Playwright (`chromium` at `/opt/pw-browsers/chromium` on remote runne
   "SKIP Set n" — use `exact: true` when locating the "Skip set" action
   button or Playwright strict mode trips.
 - Home shows "All notes (N)" when any workout has a note (sample data has one).
-- Useful selectors: `.set-box-done`, `.set-box-skip` (per-set boxes with
-  inline deltas), `h1` holds the exercise name.
+- Logging shows one row of set boxes: unlogged boxes show last session's
+  value, logged ones flip to this session's value + delta (`.set-box-done`,
+  `.set-box-skip`). `h1` holds the exercise name.
+- The exercise list during logging is a bottom sheet opened from the "Up
+  next" row — its accessible name contains "Open exercise list".
+- Screenshot after ~450ms: screens fade in, so an immediate capture is dimmed.
+- Workout types are deleted via swipe-left or **Edit** on Select workout
+  (buttons labeled "Delete <name>", behind a `confirm()`); they're stored as
+  `hidden: true` tombstones in the `workoutTypes` store.
+- The weight field accepts a trailing unit ("45 lbs", "20kg") and shows an
+  inline error (`[role=status]`) instead of silently ignoring bad input.
