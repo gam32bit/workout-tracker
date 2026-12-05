@@ -178,14 +178,14 @@ h1 { font-family: var(--font-disp); font-size: 32px; font-weight: 700; letter-sp
 .backup-data-row { display: flex; gap: 8px; margin-top: 8px; }
 
 .stepper-btn {
-  width: 58px; height: 58px; border-radius: 29px; font-size: 26px; border: none;
+  width: 54px; height: 54px; border-radius: 27px; font-size: 26px; border: none;
   background: var(--surface-alt); color: var(--text); cursor: pointer;
   display: flex; align-items: center; justify-content: center; font-family: var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 .stepper-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .stepper-btn-lg {
-  width: 46px; height: 46px; border-radius: 23px; font-size: 15px; font-weight: 600;
+  width: 44px; height: 44px; border-radius: 22px; font-size: 15px; font-weight: 600;
   border: none; background: rgba(255,255,255,0.04); color: var(--text-muted); cursor: pointer;
   display: flex; align-items: center; justify-content: center; font-family: var(--font-ui);
   -webkit-tap-highlight-color: transparent; letter-spacing: -0.01em;
@@ -194,8 +194,15 @@ h1 { font-family: var(--font-disp); font-size: 32px; font-weight: 700; letter-sp
 .stepper-num {
   background: none; border: none; color: var(--text); cursor: pointer;
   font-family: var(--font-disp); font-variant-numeric: tabular-nums; font-weight: 600;
-  font-size: 92px; line-height: 1; padding: 0 6px; min-width: 110px;
+  font-size: 80px; line-height: 1; padding: 0 6px; min-width: 100px;
 }
+.stepper-btn.stepper-compact { width: 44px; height: 44px; border-radius: 22px; font-size: 22px; }
+.stepper-num.stepper-compact { font-size: 48px; min-width: 62px; padding: 0 2px; }
+.side-toggle {
+  background: none; border: 1px solid var(--line); color: var(--text-muted); border-radius: 999px;
+  padding: 6px 14px; font-size: 13px; font-weight: 600; font-family: var(--font-ui); cursor: pointer;
+}
+.side-toggle[aria-pressed="true"] { background: var(--jade-soft); color: var(--jade); border-color: rgba(95,211,168,0.35); }
 .stepper-input {
   position: absolute; opacity: 0; pointer-events: none; width: 0; height: 0;
 }
@@ -341,11 +348,39 @@ async function getAllWorkoutTypes() {
 async function putWorkoutType(t) {
   const db = await openDB();
   const record = { name: t.name.trim(), createdAt: t.createdAt || new Date().toISOString() };
+  // Deleted types are kept as hidden tombstones (rather than removed) so
+  // built-in templates and types found in history don't get re-added on the
+  // next launch or import.
+  if (t.hidden) record.hidden = true;
   return new Promise((resolve, reject) => {
     const tx = db.transaction(TYPES_STORE, 'readwrite');
     const req = tx.objectStore(TYPES_STORE).put(record);
     req.onsuccess = () => resolve(record);
     req.onerror = () => reject(req.error);
+  });
+}
+
+async function removeWorkoutTypeRecord(name) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TYPES_STORE, 'readwrite');
+    const req = tx.objectStore(TYPES_STORE).delete(name);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// Workout types to offer on the select screen: built-ins plus custom ones,
+// minus any the user deleted.
+function visibleWorkoutTypes() {
+  const hidden = new Set(state.customTypes.filter(t => t.hidden).map(t => t.name.toLowerCase()));
+  const all = [...Object.keys(TEMPLATES), ...state.customTypes.filter(t => !t.hidden).map(t => t.name)];
+  const seen = new Set();
+  return all.filter(n => {
+    const k = n.toLowerCase();
+    if (hidden.has(k) || seen.has(k)) return false;
+    seen.add(k);
+    return true;
   });
 }
 
@@ -427,7 +462,7 @@ function importWorkouts() {
         for (const t of data.workoutTypes) {
           if (!t || typeof t.name !== 'string' || !t.name.trim()) continue;
           if (haveTypes.has(t.name.trim().toLowerCase())) continue;
-          await putWorkoutType({ name: t.name, createdAt: t.createdAt });
+          await putWorkoutType({ name: t.name, createdAt: t.createdAt, hidden: !!t.hidden });
         }
       }
       const history = await getAllWorkouts();
@@ -669,6 +704,22 @@ function evalWeightExpr(str) {
 
 function roundWeight(v) { return Math.round(v * 100) / 100; }
 
+// Weight field entry: a number or plate-math expression, optionally followed
+// by a unit ("45 lbs", "20kg"). Returns { value, unit } (unit null when none
+// was typed), or null when it can't be read.
+function parseWeightEntry(str) {
+  if (typeof str !== 'string') return null;
+  let s = str.trim();
+  let unit = null;
+  const m = /\s*(lbs?|pounds?|#|kgs?|kilos?|kilograms?)\.?$/i.exec(s);
+  if (m) {
+    unit = /^k/i.test(m[1]) ? 'kg' : 'lbs';
+    s = s.slice(0, m.index);
+  }
+  const value = evalWeightExpr(s);
+  return value != null && value > 0 ? { value, unit } : null;
+}
+
 // Convert between units, snapping to plate-friendly increments so
 // 11.3 kg → 25 lbs (not 24.91) and 25 lbs → 11.3 kg.
 function convertWeightValue(v, from, to) {
@@ -713,6 +764,23 @@ function fmtVal(v, type) {
   if (v == null) return '—';
   if (v === 'skip') return 'SKIP';
   return type === 'timed' ? formatTime(v) : String(v);
+}
+
+// Single-side exercises can record an uneven set as { l, r } in ex.sides
+// (parallel to ex.sets). ex.sets always holds the total, so deltas, 1RM and
+// charts work the same whether or not a split was logged.
+function sideSplit(ex, i) {
+  const sd = ex?.sides?.[i];
+  return sd && typeof sd.l === 'number' && typeof sd.r === 'number' ? sd : null;
+}
+function fmtSides(sd) { return `${sd.l}L · ${sd.r}R`; }
+function isUnevenSplit(sd) { return !!sd && sd.l !== sd.r; }
+
+// Remove the last logged set (and its weight / side split) from a result.
+function popLastSet(r) {
+  r.sets.pop();
+  if (r.setWeights?.length > r.sets.length) r.setWeights.length = r.sets.length;
+  if (r.sides?.length > r.sets.length) r.sides.length = r.sets.length;
 }
 
 function getLastForType(history, type) {
@@ -909,6 +977,7 @@ function attachDragHandle(handleEl, listEl, rowSelector, fromIdx, isDraggable, o
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null) continue;
     if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
     else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k === 'className') el.className = v;
@@ -1011,25 +1080,27 @@ function microSpark(vals, { color = 'var(--text-muted)', dotColor = 'var(--jade)
 
 // Numeric stepper: − [tappable num] +. Tapping the num focuses an invisible
 // numeric input so the OS keyboard can override the stepped value.
-function numStepper({ value, min = 0, max = 999, step = 1, bigStep = null, onChange }) {
-  const gap = bigStep ? '12px' : '24px';
+function numStepper({ value, min = 0, max = 999, step = 1, bigStep = null, onChange, compact = false, label = null }) {
+  const gap = compact ? '6px' : bigStep ? '12px' : '24px';
   const wrap = h('div', { style: { display: 'flex', justifyContent: 'center', alignItems: 'center', gap, position: 'relative' } });
   const cur = { v: typeof value === 'number' ? value : (parseInt(value) || 0) };
   const bigMinus = bigStep ? h('button', { className: 'stepper-btn-lg', onClick: () => set(cur.v - bigStep) }, '−' + bigStep) : null;
   const bigPlus  = bigStep ? h('button', { className: 'stepper-btn-lg', onClick: () => set(cur.v + bigStep) }, '+' + bigStep) : null;
-  const minus = h('button', { className: 'stepper-btn', onClick: () => set(cur.v - step) }, '−');
-  const plus  = h('button', { className: 'stepper-btn', onClick: () => set(cur.v + step) }, '+');
-  const display = h('button', { className: 'stepper-num', onClick: () => { input.focus(); input.select(); } }, String(cur.v));
+  const sfx = compact ? ' stepper-compact' : '';
+  const minus = h('button', { className: 'stepper-btn' + sfx, 'aria-label': label ? `${label} minus ${step}` : null, onClick: () => set(cur.v - step) }, '−');
+  const plus  = h('button', { className: 'stepper-btn' + sfx, 'aria-label': label ? `${label} plus ${step}` : null, onClick: () => set(cur.v + step) }, '+');
+  const display = h('button', { className: 'stepper-num' + sfx, 'aria-label': label ? `${label}: ${cur.v}. Tap to type` : null, onClick: () => { input.focus(); input.select(); } }, String(cur.v));
   const input = h('input', { className: 'stepper-input', type: 'number', inputMode: 'numeric',
-    value: String(cur.v) });
+    'aria-label': label, value: String(cur.v) });
   input.addEventListener('input', (e) => {
     const n = parseInt(e.target.value);
-    if (!isNaN(n)) { cur.v = clamp(n); display.textContent = String(cur.v); onChange && onChange(cur.v); }
+    if (!isNaN(n)) { cur.v = clamp(n); display.textContent = String(cur.v); if (label) display.setAttribute('aria-label', `${label}: ${cur.v}. Tap to type`); onChange && onChange(cur.v); }
   });
   function clamp(n) { return Math.max(min, Math.min(max, n)); }
   function set(n) {
     cur.v = clamp(n);
     display.textContent = String(cur.v);
+    if (label) display.setAttribute('aria-label', `${label}: ${cur.v}. Tap to type`);
     input.value = String(cur.v);
     onChange && onChange(cur.v);
   }
@@ -1100,7 +1171,10 @@ let state = {
   weight: '',
   weightUnit: 'lbs',
   weightConfirmed: false,
+  weightError: null,
   inputVal: '',
+  inputL: null,
+  inputR: null,
   notes: '',
   startedAt: null,
   workoutDate: null,
@@ -1126,6 +1200,7 @@ let state = {
   customTypes: [],
   showNewWorkoutSheet: false,
   newWorkoutName: '',
+  editingTypes: false,
 };
 
 function setState(partial) {
@@ -1221,7 +1296,7 @@ function renderHome() {
         notes: inProgress.notes || '',
         weightConfirmed: !!inProgress.weightConfirmed,
         weightUnit: inProgress.weightUnit || 'lbs',
-        weight: '', inputVal: typeof inProgress.inputVal === 'string' ? inProgress.inputVal : '',
+        weight: '', inputL: null, inputR: null, inputVal: typeof inProgress.inputVal === 'string' ? inProgress.inputVal : '',
         // Older snapshots have no startedAt; last activity is the best guess.
         startedAt: inProgress.startedAt || inProgress.savedAt || null,
         workoutDate: null, showDatePicker: false, showExerciseManager: false,
@@ -1332,14 +1407,112 @@ function renderHome() {
   return frag;
 }
 
+async function deleteWorkoutType(name) {
+  // Tombstone every record of this name (any casing) so it stays gone.
+  for (const t of state.customTypes) {
+    if (t.name.toLowerCase() === name.toLowerCase() && t.name !== name) await removeWorkoutTypeRecord(t.name);
+  }
+  await putWorkoutType({ name, hidden: true });
+  state.customTypes = await getAllWorkoutTypes();
+}
+
+// Swipe a row left to reveal a Delete button behind it. `forceOpen` shows the
+// button without swiping (the select screen's Edit mode), which also gives
+// keyboard and screen-reader users a way in.
+let openSwipeRow = null;
+function swipeToDelete(content, { label, onDelete, forceOpen = false }) {
+  const REVEAL = 92;
+  const wrap = h('div', { style: { position: 'relative', overflow: 'hidden', borderRadius: '20px' } });
+  const del = h('button', {
+    'aria-label': label,
+    style: {
+      position: 'absolute', top: '0', right: '0', bottom: '0', width: REVEAL + 'px',
+      background: 'var(--coral)', color: 'var(--accent-ink)', border: 'none',
+      fontSize: '15px', fontWeight: 700, fontFamily: 'var(--font-ui)', cursor: 'pointer',
+    },
+    onClick: async () => {
+      const removed = await onDelete();
+      if (removed) { openSwipeRow = null; setState({}); }
+      else close();
+    },
+  }, 'Delete');
+  wrap.appendChild(del);
+
+  const front = h('div', { style: { position: 'relative', transition: 'transform 0.2s ease', touchAction: 'pan-y', background: 'var(--bg)', borderRadius: '20px' } });
+  front.appendChild(content);
+  wrap.appendChild(front);
+
+  let offset = 0;
+  const apply = (x, animate = true) => {
+    offset = x;
+    front.style.transition = animate ? 'transform 0.2s ease' : 'none';
+    front.style.transform = `translateX(${x}px)`;
+    const shown = x < 0;
+    del.tabIndex = shown ? 0 : -1;
+    del.setAttribute('aria-hidden', shown ? 'false' : 'true');
+  };
+  const close = () => { apply(0); if (openSwipeRow === api) openSwipeRow = null; };
+  const open = () => {
+    if (openSwipeRow && openSwipeRow !== api) openSwipeRow.close();
+    apply(-REVEAL); openSwipeRow = api;
+  };
+  const api = { close };
+  apply(forceOpen ? -REVEAL : 0, false);
+  if (forceOpen) return wrap;
+
+  let startX = 0, startY = 0, base = 0, dragging = false, tracking = false, suppressClick = false;
+  front.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    tracking = true; dragging = false;
+    startX = e.clientX; startY = e.clientY; base = offset;
+  });
+  front.addEventListener('pointermove', (e) => {
+    if (!tracking) return;
+    const dx = e.clientX - startX, dy = e.clientY - startY;
+    if (!dragging) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { tracking = false; return; }
+      if (Math.abs(dx) < 8) return;
+      dragging = true;
+      try { front.setPointerCapture(e.pointerId); } catch {}
+    }
+    apply(Math.max(-REVEAL * 1.3, Math.min(0, base + dx)), false);
+  });
+  const end = () => {
+    if (!tracking) return;
+    tracking = false;
+    if (!dragging) return;
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 50);
+    if (offset < -REVEAL / 2) open(); else close();
+  };
+  front.addEventListener('pointerup', end);
+  front.addEventListener('pointercancel', () => { if (dragging) { tracking = true; end(); } else tracking = false; });
+  // Swallow the click that ends a swipe, and use a tap on an open row to close it.
+  front.addEventListener('click', (e) => {
+    if (suppressClick || offset < 0) {
+      e.stopPropagation(); e.preventDefault();
+      if (!suppressClick) close();
+    }
+  }, true);
+  return wrap;
+}
+
 // ─── SELECT TYPE ───
 function renderSelectType() {
   const frag = h('div', { className: 'fade-in' });
-  frag.appendChild(h('button', { className: 'back-btn', onClick: () => setState({ screen: 'home' }) }, '← Back'));
+  const topRow = h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' } });
+  topRow.appendChild(h('button', { className: 'back-btn', style: { margin: 0 }, onClick: () => setState({ screen: 'home', editingTypes: false }) }, '← Back'));
+  topRow.appendChild(h('button', {
+    style: { background: 'none', border: 'none', color: state.editingTypes ? 'var(--jade)' : 'var(--text-muted)', fontSize: '15px', fontWeight: state.editingTypes ? 600 : 500, fontFamily: 'var(--font-ui)', padding: '6px 0', cursor: 'pointer' },
+    'aria-pressed': state.editingTypes ? 'true' : 'false',
+    onClick: () => setState({ editingTypes: !state.editingTypes }),
+  }, state.editingTypes ? 'Done' : 'Edit'));
+  frag.appendChild(topRow);
   frag.appendChild(h('h1', { style: { fontSize: '32px', marginTop: '6px' } }, 'Select workout'));
-  frag.appendChild(h('p', { style: { color: 'var(--text-muted)', fontSize: '15px', margin: '8px 0 22px' } }, 'What are we hitting today?'));
+  frag.appendChild(h('p', { style: { color: 'var(--text-muted)', fontSize: '15px', margin: '8px 0 22px' } },
+    state.editingTypes ? 'Tap Delete to remove a workout. Past sessions stay in your history.' : 'What are we hitting today?'));
 
-  const types = [...new Set([...Object.keys(TEMPLATES), ...state.customTypes.map(t => t.name)])].sort((a, b) => {
+  const types = visibleWorkoutTypes().sort((a, b) => {
     const lastA = getLastForType(state.history, a);
     const lastB = getLastForType(state.history, b);
     if (!lastA && !lastB) return 0;
@@ -1353,15 +1526,30 @@ function renderSelectType() {
     const last = getLastForType(state.history, type);
     const card = h('button', { className: 'card card-btn', onClick: () => {
       const exList = last ? last.exercises.map(e => ({ name: e.name, type: e.type, bilateral: e.bilateral || false })) : (TEMPLATES[type] || []);
-      setState({ screen: 'editList', workoutType: type, exerciseList: JSON.parse(JSON.stringify(exList)) });
+      setState({ screen: 'editList', workoutType: type, exerciseList: JSON.parse(JSON.stringify(exList)), editingTypes: false });
     }});
     card.appendChild(h('div', { className: 'disp', style: { fontSize: '20px' } }, type));
     card.appendChild(h('div', { style: { fontSize: '13px', color: 'var(--text-muted)', marginTop: '5px' } },
       last ? `Last: ${new Date(last.date).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })} · ${last.exercises.length} exercises` : 'No sessions yet'));
     if (last?.notes) card.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', marginTop: '5px', fontStyle: 'italic' } }, `"${last.notes}"`));
-    list.appendChild(card);
+    const sessionCount = state.history.filter(w => w.workoutType === type).length;
+    list.appendChild(swipeToDelete(card, {
+      label: `Delete ${type}`,
+      forceOpen: !!state.editingTypes,
+      onDelete: async () => {
+        const msg = sessionCount
+          ? `Delete "${type}"?\n\nIt won't be offered when you start a workout. Your ${sessionCount} past session${sessionCount !== 1 ? 's' : ''} stay in your history and progress.`
+          : `Delete "${type}"?`;
+        if (!confirm(msg)) return false;
+        await deleteWorkoutType(type);
+        return true;
+      },
+    }));
   }
   frag.appendChild(list);
+  if (types.length === 0) {
+    list.appendChild(h('div', { style: { fontSize: '14px', color: 'var(--text-dim)', padding: '8px 2px' } }, 'No workouts yet — create one below.'));
+  }
 
   frag.appendChild(h('button', { className: 'btn btn-ghost', style: { marginTop: '14px', borderStyle: 'dashed' },
     onClick: () => setState({ showNewWorkoutSheet: true, newWorkoutName: '' }) }, '+ New workout'));
@@ -1379,14 +1567,23 @@ function renderNewWorkoutSheet() {
   body.appendChild(inp);
 
   const create = async () => {
-    const name = (inp.value || '').trim();
+    let name = (inp.value || '').trim();
     if (!name) { inp.focus(); return; }
-    const existing = [...Object.keys(TEMPLATES), ...state.customTypes.map(t => t.name)];
-    if (existing.some(t => t.toLowerCase() === name.toLowerCase())) {
+    if (visibleWorkoutTypes().some(t => t.toLowerCase() === name.toLowerCase())) {
       alert('A workout with that name already exists.');
       return;
     }
-    await putWorkoutType({ name });
+    // Re-creating a deleted workout: drop its tombstone so it shows again,
+    // keeping the original name so it reconnects with its past sessions.
+    let finalName = name;
+    for (const t of state.customTypes) {
+      if (t.hidden && t.name.toLowerCase() === name.toLowerCase()) {
+        finalName = t.name;
+        await removeWorkoutTypeRecord(t.name);
+      }
+    }
+    name = finalName;
+    if (!Object.keys(TEMPLATES).includes(name)) await putWorkoutType({ name });
     const customTypes = await getAllWorkoutTypes();
     setState({
       customTypes, showNewWorkoutSheet: false, newWorkoutName: '',
@@ -1568,8 +1765,8 @@ function renderEditList() {
   const last = getLastForType(state.history, state.workoutType);
 
   frag.appendChild(h('button', { className: 'back-btn', onClick: () => setState({ screen: 'selectType' }) }, '← Back'));
-  frag.appendChild(h('h1', { style: { fontSize: '36px', marginTop: '4px' } }, state.workoutType));
-  frag.appendChild(h('p', { style: { color: 'var(--text-muted)', fontSize: '15px', margin: '8px 0 18px' } },
+  frag.appendChild(h('h1', { style: { fontSize: '32px', marginTop: '4px' } }, state.workoutType));
+  frag.appendChild(h('p', { style: { color: 'var(--text-muted)', fontSize: '15px', margin: '6px 0 14px' } },
     last ? `Last session: ${new Date(last.date).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}` : 'First session — let\'s go.'));
 
   // Note from last session
@@ -1581,9 +1778,9 @@ function renderEditList() {
   }
 
   // Exercise list
-  const listEl = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' } });
+  const listEl = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' } });
   state.exerciseList.forEach((ex, i) => {
-    const row = h('div', { 'data-reorder-row': '1', className: 'card-sm', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px' } });
+    const row = h('div', { 'data-reorder-row': '1', className: 'card-sm', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '11px 16px' } });
     const left = h('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 } });
     const handle = h('span', { style: { color: 'var(--text-dim)', cursor: 'grab', padding: '4px 2px 4px 0', flexShrink: 0, lineHeight: 1, userSelect: 'none', display: 'inline-flex', alignItems: 'center' } });
     handle.innerHTML = '<svg width="9" height="14" viewBox="0 0 9 14" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><circle cx="2" cy="2" r="1.2"/><circle cx="7" cy="2" r="1.2"/><circle cx="2" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="2" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg>';
@@ -1608,7 +1805,7 @@ function renderEditList() {
   frag.appendChild(listEl);
 
   // Add exercise (opens picker) — dashed-feel ghost
-  const addBtn = h('button', { className: 'btn btn-ghost', style: { marginBottom: '18px', borderStyle: 'dashed' }, onClick: () => {
+  const addBtn = h('button', { className: 'btn btn-ghost', style: { marginBottom: '12px', padding: '14px 20px', borderStyle: 'dashed' }, onClick: () => {
     setState({ showExercisePicker: true, pickerContext: 'editList', pickerQuery: '', pickerCreating: false });
   }}, '+ Add exercise');
   frag.appendChild(addBtn);
@@ -1618,7 +1815,7 @@ function renderEditList() {
     weightSeededExIdx = null;
     resetStopwatch();
     setState({
-      screen: 'logging', exIdx: 0, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, inputVal: '',
+      screen: 'logging', exIdx: 0, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, weightError: null, inputVal: '', inputL: null, inputR: null,
       showExerciseManager: false,
       notes: '',
       startedAt: new Date().toISOString(),
@@ -1638,6 +1835,8 @@ function renderEditList() {
 // initialise state.weight / state.weightUnit when entering weight entry — not
 // on every render (which would clobber in-progress edits like the unit toggle).
 let weightSeededExIdx = null;
+// Don't pull focus (and the keyboard) to the logging inputs behind an open sheet.
+function loggingSheetOpen() { return !!(state.showNotesSheet || state.showExercisePicker || state.showExerciseManager); }
 function renderLogging() {
   const { exerciseList, exIdx, setIdx, results, weight, weightUnit, weightConfirmed, inputVal, history } = state;
   const ex = exerciseList[exIdx];
@@ -1686,55 +1885,84 @@ function renderLogging() {
   // Title + pill row
   const titleRow = h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' } });
   const titleL = h('div', { style: { minWidth: 0, flex: 1 } });
-  titleL.appendChild(h('h1', { style: { fontSize: '36px' } }, ex.name));
-  titleL.appendChild(h('div', { style: { color: 'var(--text-muted)', fontSize: '15px', marginTop: '6px' } }, `Exercise ${exIdx + 1} of ${exerciseList.length}`));
+  titleL.appendChild(h('h1', { style: { fontSize: '30px' } }, ex.name));
+  titleL.appendChild(h('div', { style: { color: 'var(--text-muted)', fontSize: '14px', marginTop: '4px' } }, `Exercise ${exIdx + 1} of ${exerciseList.length}`));
   titleRow.appendChild(titleL);
   if (result.weight) {
     if (isWeighted) {
       titleRow.appendChild(h('button', {
         className: 'pill pill-weight',
-        style: { marginTop: '10px', flexShrink: 0, border: 'none', cursor: 'pointer', fontFamily: 'var(--font-ui)' },
-        onClick: () => { state.weight = String(result.weight); state.weightUnit = result.weightUnit || 'lbs'; setState({ weightConfirmed: false }); }
+        style: { marginTop: '6px', flexShrink: 0, border: 'none', cursor: 'pointer', fontFamily: 'var(--font-ui)' },
+        onClick: () => { state.weight = String(result.weight); state.weightUnit = result.weightUnit || 'lbs'; setState({ weightConfirmed: false, weightError: null }); }
       }, `${result.weight} ${result.weightUnit} · edit`));
     } else {
-      titleRow.appendChild(h('span', { className: 'pill pill-weight', style: { marginTop: '10px', flexShrink: 0 } }, `${result.weight} ${result.weightUnit}`));
+      titleRow.appendChild(h('span', { className: 'pill pill-weight', style: { marginTop: '6px', flexShrink: 0 } }, `${result.weight} ${result.weightUnit}`));
     }
   } else {
-    titleRow.appendChild(h('span', { className: `pill ${pillClass(ex.type)}`, style: { marginTop: '10px', flexShrink: 0 } }, pillLabel(ex.type)));
+    titleRow.appendChild(h('span', { className: `pill ${pillClass(ex.type)}`, style: { marginTop: '6px', flexShrink: 0 } }, pillLabel(ex.type)));
   }
   frag.appendChild(titleRow);
 
-  // Last time overview — big number is the most recent session, with a
-  // sparkline + one-line read underneath showing where that set has been
-  // heading, and the session-by-session numbers a tap away.
-  if (lastSets.length > 0) {
-    const lastBox = h('div', { className: 'card', style: { marginTop: '20px' } });
-    lastBox.appendChild(h('div', { className: 'eyebrow', style: { marginBottom: '14px' } }, `Last time${lastData?.weight ? ` · ${lastData.weight} ${lastData.weightUnit || 'lbs'}` : ''}`));
-    const setsRow = h('div', { style: { display: 'flex', gap: '10px', alignItems: 'stretch' } });
-    lastSets.forEach((s, i) => {
-      const isActive = i === setIdx && result.sets.length === 0;
-      const cls = isActive ? 'set-box set-box-active' : 'set-box';
-      const box = h('div', { className: cls });
-      box.appendChild(h('div', { className: 'num', style: { fontSize: '24px', color: isActive ? 'var(--jade)' : 'var(--text)' } }, fmtVal(s, ex.type)));
-      box.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' } }, `Set ${i + 1}`));
-
-      const vals = getSetSeries(hist, i).map(p => p.val);
-      const trend = trendSummary(vals, ex.type);
-      if (trend) {
-        box.appendChild(h('div', { style: { padding: '0 10px', marginTop: '9px' } },
-          microSpark(vals, { color: trend.color, dotColor: isActive ? 'var(--jade)' : 'var(--text)' })));
-        box.appendChild(h('div', { style: { fontSize: '11px', color: trend.color, marginTop: '3px', fontWeight: 600, lineHeight: '1.3', padding: '0 4px' } }, trend.text));
+  // Set board — one box per set. Before a set is logged its box shows last
+  // session's number (with a sparkline of where that set has been heading);
+  // once logged it flips to this session's number with the delta vs last time.
+  // Keeping both in one row (instead of separate "Last time" / "This time"
+  // rows) is what lets the logging screen fit without scrolling.
+  const hasHistory = lastSets.length > 0;
+  const nBoxes = (hasHistory || result.sets.length > 0)
+    ? Math.max(lastSets.length, result.sets.length, DEFAULT_SETS) : 0;
+  if (nBoxes > 0) {
+    const board = h('div', { className: 'card', style: { marginTop: '14px', padding: '14px 14px 12px' } });
+    const lastW = lastData?.weight ? ` · ${lastData.weight} ${lastData.weightUnit || 'lbs'}` : '';
+    board.appendChild(h('div', { className: 'eyebrow', style: { marginBottom: '10px' } },
+      result.sets.length > 0 ? `This time vs last${lastW}` : `Last time${lastW}`));
+    const setsRow = h('div', { style: { display: 'flex', gap: '8px', alignItems: 'stretch' } });
+    const resultSetWeights = result.setWeights || [];
+    const uniqRW = resultSetWeights.filter(w => w != null).filter((w, j, a) => a.indexOf(w) === j);
+    for (let i = 0; i < nBoxes; i++) {
+      const done = i < result.sets.length;
+      const lastVal = lastSets[i];
+      const small = (txt, color = 'var(--text-dim)', extra = {}) =>
+        h('div', { style: { fontSize: '11px', color, lineHeight: '1.3', padding: '0 4px', ...extra } }, txt);
+      if (done) {
+        const s = result.sets[i];
+        const box = h('div', { className: s === 'skip' ? 'set-box set-box-skip' : 'set-box set-box-done', style: { padding: '9px 0' } });
+        box.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: s === 'skip' ? 'var(--warn)' : 'var(--jade)' } }, fmtVal(s, ex.type)));
+        box.appendChild(small(`Set ${i + 1}${lastVal != null ? ` · last ${fmtVal(lastVal, ex.type)}` : ''}`, 'var(--text-dim)', { marginTop: '2px' }));
+        const sd = sideSplit(result, i);
+        if (isUnevenSplit(sd)) box.appendChild(small(fmtSides(sd), 'var(--amber)', { fontWeight: 600, marginTop: '2px' }));
+        const setWeight = resultSetWeights[i] != null ? resultSetWeights[i] : result.weight;
+        const d = buildDelta(s, setWeight, result.weightUnit, lastVal, lastData?.weight, lastData?.weightUnit, ex.type);
+        if (d) box.appendChild(small(d.text, d.color, { fontWeight: 600, marginTop: '3px' }));
+        if (d && d.sub) box.appendChild(small(d.sub.text, d.sub.color, { fontWeight: 600 }));
+        if (uniqRW.length > 1 && resultSetWeights[i] != null && s !== 'skip') {
+          box.appendChild(small(`${resultSetWeights[i]} ${result.weightUnit}`, 'var(--text-muted)', { fontWeight: 600, marginTop: '2px' }));
+        }
+        setsRow.appendChild(box);
+      } else {
+        const isActive = i === setIdx && !needsWeight;
+        const box = h('div', { className: isActive ? 'set-box set-box-active' : 'set-box', style: { padding: '9px 0' } });
+        box.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: isActive ? 'var(--jade)' : lastVal != null ? 'var(--text)' : 'var(--text-dim)' } }, fmtVal(lastVal, ex.type)));
+        box.appendChild(small(`Set ${i + 1}`, 'var(--text-dim)', { marginTop: '2px' }));
+        const vals = getSetSeries(hist, i).map(p => p.val);
+        const trend = lastVal != null ? trendSummary(vals, ex.type) : null;
+        if (trend) {
+          box.appendChild(h('div', { style: { padding: '0 10px', marginTop: '6px' } },
+            microSpark(vals, { color: trend.color, dotColor: isActive ? 'var(--jade)' : 'var(--text)', height: 16 })));
+          box.appendChild(small(trend.text, trend.color, { fontWeight: 600, marginTop: '2px' }));
+        }
+        setsRow.appendChild(box);
       }
-      setsRow.appendChild(box);
-    });
-    lastBox.appendChild(setsRow);
+    }
+    board.appendChild(setsRow);
 
     // Session-by-session detail, collapsed by default so the screen stays
     // scannable between sets.
     const recent = hist.slice(-TREND_WINDOW).reverse();
     if (recent.length >= 2) {
-      lastBox.appendChild(h('button', {
-        style: { background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', padding: '12px 0 0', cursor: 'pointer' },
+      board.appendChild(h('button', {
+        style: { background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', padding: '10px 0 0', cursor: 'pointer' },
+        'aria-expanded': state.showExTrend ? 'true' : 'false',
         onClick: () => setState({ showExTrend: !state.showExTrend })
       }, state.showExTrend ? 'Hide session history ▲' : `Show last ${recent.length} sessions ▼`));
 
@@ -1760,41 +1988,12 @@ function renderLogging() {
           row.appendChild(setsTxt);
           list.appendChild(row);
         });
-        lastBox.appendChild(list);
-        lastBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '10px' } }, `Set ${setIdx + 1} highlighted · newest first`));
+        board.appendChild(list);
+        board.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '10px' } }, `Set ${setIdx + 1} highlighted · newest first`));
       }
     }
 
-    frag.appendChild(lastBox);
-  }
-
-  // Current sets (with +/- delta)
-  if (result.sets.length > 0) {
-    const curBox = h('div', { style: { marginTop: '14px' } });
-    curBox.appendChild(h('div', { className: 'eyebrow' }, 'This time'));
-    const setsRow = h('div', { style: { display: 'flex', gap: '10px' } });
-    result.sets.forEach((s, i) => {
-      const cls = s === 'skip' ? 'set-box set-box-skip' : 'set-box set-box-done';
-      const box = h('div', { className: cls });
-      box.appendChild(h('div', { className: 'num', style: { fontSize: '24px', color: s === 'skip' ? 'var(--warn)' : 'var(--jade)' } }, fmtVal(s, ex.type)));
-      box.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' } }, `Set ${i + 1}`));
-
-      const lastVal = lastSets[i];
-      const setWeight = (result.setWeights && result.setWeights[i] != null) ? result.setWeights[i] : result.weight;
-      const d = buildDelta(s, setWeight, result.weightUnit, lastVal, lastData?.weight, lastData?.weightUnit, ex.type);
-      if (d) box.appendChild(h('div', { style: { fontSize: '11px', color: d.color, marginTop: '2px', fontWeight: 600 } }, d.text));
-      if (d && d.sub) box.appendChild(h('div', { style: { fontSize: '11px', color: d.sub.color, fontWeight: 600 } }, d.sub.text));
-
-      const resultSetWeights = result.setWeights || [];
-      const uniqRW = resultSetWeights.filter(w => w != null).filter((w, j, a) => a.indexOf(w) === j);
-      if (uniqRW.length > 1 && resultSetWeights[i] != null && s !== 'skip') {
-        box.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px', fontWeight: 600 } }, `${resultSetWeights[i]} ${result.weightUnit}`));
-      }
-
-      setsRow.appendChild(box);
-    });
-    curBox.appendChild(setsRow);
-    frag.appendChild(curBox);
+    frag.appendChild(board);
   }
 
   if (needsWeight) {
@@ -1802,8 +2001,8 @@ function renderLogging() {
     const labelText = isEditingWeight
       ? 'Change weight for upcoming sets'
       : `Weight${lastData?.weight ? ` (last: ${lastData.weight} ${lastData.weightUnit || 'lbs'})` : ''}`;
-    frag.appendChild(h('div', { style: { fontSize: '14px', color: 'var(--text-muted)', marginTop: '24px', marginBottom: '8px' } }, labelText));
-    const row = h('div', { style: { display: 'flex', gap: '10px', marginBottom: '14px' } });
+    frag.appendChild(h('div', { style: { fontSize: '14px', color: 'var(--text-muted)', marginTop: '18px', marginBottom: '8px' } }, labelText));
+    const row = h('div', { style: { display: 'flex', gap: '10px', marginBottom: '12px' } });
     const initialWeight = result.weight != null ? String(result.weight) : (lastData?.weight ? String(lastData.weight) : '');
     // Seed the editing fields once per entry into weight entry for this
     // exercise. Re-seeding on every render would revert in-progress edits —
@@ -1819,19 +2018,26 @@ function renderLogging() {
       value: state.weight,
       style: { flex: 1 } });
     // Live "= result" hint when the input is a calculation (e.g. 20+11.3*2)
-    const exprHint = h('div', { style: { fontSize: '13px', color: 'var(--jade)', fontWeight: 600, margin: '-6px 2px 12px', display: 'none' } });
+    const exprHint = h('div', { role: 'status', style: { fontSize: '13px', fontWeight: 600, margin: '-4px 2px 10px', display: 'none' } });
     const updateExprHint = () => {
       const raw = (state.weight || '').trim();
+      if (state.weightError) {
+        exprHint.textContent = state.weightError;
+        exprHint.style.color = 'var(--coral)';
+        exprHint.style.display = 'block';
+        return;
+      }
+      exprHint.style.color = 'var(--jade)';
+      const parsed = parseWeightEntry(raw);
       const isExpr = /[+*/(]/.test(raw) || raw.slice(1).includes('-');
-      const v = evalWeightExpr(raw);
-      if (isExpr && v != null && v > 0) {
-        exprHint.textContent = `= ${roundWeight(v)} ${state.weightUnit}`;
+      if (parsed && (isExpr || parsed.unit)) {
+        exprHint.textContent = `= ${roundWeight(parsed.value)} ${parsed.unit || state.weightUnit}`;
         exprHint.style.display = 'block';
       } else {
         exprHint.style.display = 'none';
       }
     };
-    inp.addEventListener('input', (e) => { state.weight = e.target.value; updateExprHint(); });
+    inp.addEventListener('input', (e) => { state.weight = e.target.value; state.weightError = null; updateExprHint(); });
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmWeightAction(); });
     row.appendChild(inp);
 
@@ -1842,8 +2048,9 @@ function renderLogging() {
         onClick: () => {
           if (u !== state.weightUnit) {
             // Convert the entered value so 11.3 kg becomes 25 lbs, not "11.3 lbs"
-            const v = evalWeightExpr(state.weight);
-            if (v != null && v > 0) state.weight = String(convertWeightValue(v, state.weightUnit, u));
+            const parsed = parseWeightEntry(state.weight);
+            if (parsed) state.weight = String(convertWeightValue(parsed.value, parsed.unit || state.weightUnit, u));
+            state.weightError = null;
             state.weightUnit = u;
           }
           render();
@@ -1861,7 +2068,7 @@ function renderLogging() {
       btnRow.appendChild(h('button', { className: 'btn btn-ghost', style: { flex: '0 0 auto', width: 'auto', padding: '18px 22px' }, onClick: () => setState({ weightConfirmed: true }) }, 'Cancel'));
     }
     frag.appendChild(btnRow);
-    setTimeout(() => inp.focus(), 50);
+    if (!loggingSheetOpen()) setTimeout(() => inp.focus(), 50);
   } else {
     // Left weight entry — clear the seed marker so re-entering (e.g. via the
     // edit-weight control) re-initialises the fields from the saved values.
@@ -1871,18 +2078,18 @@ function renderLogging() {
     // Only reachable via Back from Review (or an older saved session): all
     // sets are in, so the one way forward is on.
     const isLastEx = exIdx + 1 >= exerciseList.length;
-    frag.appendChild(h('div', { style: { textAlign: 'center', marginTop: '26px', fontSize: '15px', color: 'var(--text-muted)' } }, `All ${DEFAULT_SETS} sets logged`));
+    frag.appendChild(h('div', { style: { textAlign: 'center', marginTop: '20px', fontSize: '15px', color: 'var(--text-muted)' } }, `All ${DEFAULT_SETS} sets logged`));
     frag.appendChild(h('button', { className: 'btn btn-primary', style: { marginTop: '16px' }, onClick: finishEarlyAction }, isLastEx ? 'Finish workout' : 'Next exercise'));
   } else if (!needsWeight) {
     // Set entry: stepper for reps; freeform input for timed.
-    const block = h('div', { style: { textAlign: 'center', marginTop: '26px' } });
+    const block = h('div', { style: { textAlign: 'center', marginTop: '16px' } });
     const setLbl = `Set ${setIdx + 1} of ${DEFAULT_SETS}`;
     block.appendChild(h('div', { className: 'eyebrow' }, `${setLbl} · ${isTimed ? 'time' : 'reps'}`));
 
     const prevNumeric = [...result.sets].reverse().find(s => typeof s === 'number');
     const initialStr = prevNumeric != null ? (isTimed ? formatTime(prevNumeric) : String(prevNumeric)) : '';
 
-    const previewEl = h('div', { style: { marginTop: '16px', display: 'none', alignItems: 'center', gap: '8px', background: 'rgba(95,211,168,0.10)', borderRadius: '999px', padding: '7px 14px' } });
+    const previewEl = h('div', { style: { marginTop: '8px', display: 'none', alignItems: 'center', gap: '8px', background: 'rgba(95,211,168,0.10)', borderRadius: '999px', padding: '7px 14px' } });
     function updatePreview(raw) {
       previewEl.textContent = '';
       previewEl.style.display = 'none';
@@ -1909,7 +2116,7 @@ function renderLogging() {
       const inp = h('input', { className: 'input', type: 'text', inputMode: 'text',
         placeholder: 'e.g. 1m15s or 75',
         value: state.inputVal,
-        style: { marginTop: '14px', textAlign: 'center', fontSize: '28px', fontFamily: 'var(--font-disp)' } });
+        style: { marginTop: '10px', padding: '10px 16px', textAlign: 'center', fontSize: '26px', fontFamily: 'var(--font-disp)' } });
       inp.addEventListener('input', (e) => { state.inputVal = e.target.value; });
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && state.inputVal) logSetAction(); });
       inp.addEventListener('focus', () => inp.select());
@@ -1922,20 +2129,23 @@ function renderLogging() {
       if (stopwatch.countdownEndTs && countdownRemaining() <= 0) startStopwatchNow();
       const counting = stopwatch.countdownEndTs > 0;
 
-      const swWrap = h('div', { style: { marginTop: '20px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' } });
-      const swDisplay = h('div', { className: 'num', style: { fontSize: counting ? '64px' : '44px', lineHeight: 1, color: (stopwatch.running || counting) ? 'var(--jade)' : 'var(--text)' } },
+      // Readout sits beside its buttons (not stacked) to save vertical space.
+      const swWrap = h('div', { style: { marginTop: '12px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' } });
+      const swLine = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' } });
+      const swDisplay = h('div', { className: 'num', style: { fontSize: counting ? '48px' : '36px', lineHeight: 1, minWidth: '84px', color: (stopwatch.running || counting) ? 'var(--jade)' : 'var(--text)' } },
         counting ? String(Math.ceil(countdownRemaining() / 1000)) : fmtStopwatch(stopwatchElapsed()));
-      swWrap.appendChild(swDisplay);
-      const swRow = h('div', { style: { display: 'flex', gap: '10px', justifyContent: 'center' } });
+      swLine.appendChild(swDisplay);
+      swWrap.appendChild(swLine);
+      const swRow = h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center' } });
       if (counting) {
-        swRow.appendChild(h('button', { className: 'btn btn-primary', style: { width: 'auto', padding: '12px 26px', fontSize: '15px' },
+        swRow.appendChild(h('button', { className: 'btn btn-primary', style: { width: 'auto', padding: '11px 20px', fontSize: '15px' },
           onClick: () => { startStopwatchNow(); setState({}); } }, 'Start now'));
-        swRow.appendChild(h('button', { className: 'btn btn-ghost', style: { width: 'auto', padding: '12px 20px', fontSize: '15px' },
+        swRow.appendChild(h('button', { className: 'btn btn-ghost', style: { width: 'auto', padding: '11px 16px', fontSize: '15px' },
           onClick: () => { stopwatch.countdownEndTs = 0; setState({}); } }, 'Cancel'));
       } else {
         swRow.appendChild(h('button', {
           className: 'btn ' + (stopwatch.running ? 'btn-soft' : 'btn-primary'),
-          style: { width: 'auto', padding: '12px 26px', fontSize: '15px' },
+          style: { width: 'auto', padding: '11px 20px', fontSize: '15px' },
           onClick: () => {
             if (stopwatch.running) {
               stopwatch.elapsedMs += Date.now() - stopwatch.startTs;
@@ -1949,11 +2159,11 @@ function renderLogging() {
           }
         }, stopwatch.running ? 'Pause' : (stopwatch.elapsedMs > 0 ? 'Resume' : 'Start stopwatch')));
         if (stopwatch.running || stopwatch.elapsedMs > 0) {
-          swRow.appendChild(h('button', { className: 'btn btn-ghost', style: { width: 'auto', padding: '12px 20px', fontSize: '15px' },
+          swRow.appendChild(h('button', { className: 'btn btn-ghost', style: { width: 'auto', padding: '11px 16px', fontSize: '15px' },
             onClick: () => { resetStopwatch(); setState({}); } }, 'Reset'));
         }
       }
-      swWrap.appendChild(swRow);
+      swLine.appendChild(swRow);
       const swHint = counting ? 'Get set — timing starts at zero'
         : (stopwatch.running || stopwatch.elapsedMs > 0) ? 'Pause fills the time above, then log the set' : null;
       if (swHint) swWrap.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)' } }, swHint));
@@ -1969,7 +2179,7 @@ function renderLogging() {
       }
 
       // Don't pop the keyboard while the stopwatch is in use
-      if (!stopwatch.running && !counting && stopwatch.elapsedMs === 0) setTimeout(() => inp.focus(), 50);
+      if (!stopwatch.running && !counting && stopwatch.elapsedMs === 0 && !loggingSheetOpen()) setTimeout(() => inp.focus(), 50);
     } else {
       // Seed from the previous set only when nothing has been entered yet, so
       // re-renders (history toggle, exercise list, notes sheet) keep the reps.
@@ -1977,138 +2187,181 @@ function renderLogging() {
         const startV = parseInt(initialStr);
         state.inputVal = String(!isNaN(startV) ? startV : 0);
       }
-      const initV = parseInt(state.inputVal) || 0;
-      const stepper = numStepper({
-        value: initV, min: 0, max: 999, step: 1, bigStep: 5,
-        onChange: (v) => { state.inputVal = String(v); updatePreview(state.inputVal); },
-      });
-      stepper.style.marginTop = '12px';
-      block.appendChild(stepper);
+      if (ex.bilateral && result.uneven) {
+        // Separate left / right counters; their sum is the set's total.
+        if (state.inputL == null || state.inputR == null) {
+          const prevSplit = [...(result.sides || [])].reverse().find(sd => sd);
+          if (prevSplit) { state.inputL = prevSplit.l; state.inputR = prevSplit.r; }
+          else {
+            const t = parseInt(state.inputVal) || 0;
+            state.inputL = Math.ceil(t / 2); state.inputR = Math.floor(t / 2);
+          }
+        }
+        state.inputVal = String(state.inputL + state.inputR);
+        const totalEl = h('div', { style: { fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' } });
+        const syncTotal = () => {
+          state.inputVal = String(state.inputL + state.inputR);
+          totalEl.textContent = `= ${state.inputVal} total`;
+          updatePreview(state.inputVal);
+        };
+        const pair = h('div', { style: { display: 'flex', justifyContent: 'center', gap: '24px', marginTop: '6px' } });
+        [['l', 'Left'], ['r', 'Right']].forEach(([k, name]) => {
+          const col = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center' } });
+          col.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', fontWeight: 600 } }, name));
+          col.appendChild(numStepper({
+            value: k === 'l' ? state.inputL : state.inputR, min: 0, max: 999, step: 1, compact: true, label: `${name} reps`,
+            onChange: (v) => { if (k === 'l') state.inputL = v; else state.inputR = v; syncTotal(); },
+          }));
+          pair.appendChild(col);
+        });
+        block.appendChild(pair);
+        block.appendChild(totalEl);
+        totalEl.textContent = `= ${state.inputVal} total`;
+      } else {
+        const initV = parseInt(state.inputVal) || 0;
+        const stepper = numStepper({
+          value: initV, min: 0, max: 999, step: 1, bigStep: 5,
+          onChange: (v) => { state.inputVal = String(v); updatePreview(state.inputVal); },
+        });
+        stepper.style.marginTop = '6px';
+        block.appendChild(stepper);
+      }
     }
 
     block.appendChild(previewEl);
     updatePreview(state.inputVal);
 
-    if (ex.bilateral) {
-      block.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic', marginTop: '10px' } },
-        'Total both sides (e.g. 16 = 8L + 8R)'));
+    if (ex.bilateral && !isTimed) {
+      const sideRow = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', marginTop: '8px' } });
+      if (!result.uneven) sideRow.appendChild(h('span', { style: { fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic' } }, 'Total both sides'));
+      sideRow.appendChild(h('button', {
+        className: 'side-toggle', 'aria-pressed': result.uneven ? 'true' : 'false',
+        onClick: () => {
+          const newResults = JSON.parse(JSON.stringify(state.results));
+          newResults[exIdx].uneven = !result.uneven;
+          // Turning it off keeps the current total in the single stepper.
+          setState({ results: newResults, inputL: null, inputR: null });
+        },
+      }, result.uneven ? 'Uneven sides ✓' : 'Uneven sides'));
+      block.appendChild(sideRow);
+    } else if (ex.bilateral) {
+      block.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic', marginTop: '6px' } }, 'Total both sides'));
     }
 
     frag.appendChild(block);
 
-    const btns = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '22px' } });
+    const btns = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px' } });
     btns.appendChild(h('button', { className: 'btn btn-primary', onClick: logSetAction }, `Log set ${setIdx + 1}`));
-    const row2 = h('div', { style: { display: 'flex', gap: '10px' } });
-    row2.appendChild(h('button', { className: 'btn btn-ghost', style: { flex: 1 }, onClick: skipSetAction }, 'Skip set'));
+    const row2 = h('div', { style: { display: 'flex', gap: '8px' } });
+    const smallBtn = { flex: 1, padding: '12px 14px', fontSize: '15px' };
+    row2.appendChild(h('button', { className: 'btn btn-ghost', style: smallBtn, onClick: skipSetAction }, 'Skip set'));
     if (result.sets.length > 0) {
-      row2.appendChild(h('button', { className: 'btn btn-ghost', style: { flex: 1 }, onClick: finishEarlyAction }, 'Done with exercise'));
+      row2.appendChild(h('button', { className: 'btn btn-ghost', style: smallBtn, onClick: finishEarlyAction }, 'Done with exercise'));
     }
     btns.appendChild(row2);
     frag.appendChild(btns);
   }
 
-  // Coming up next
-  if (exIdx + 1 < exerciseList.length) {
+  // Up next + exercise list in one compact row; the list itself opens in a
+  // sheet so it never pushes the logging controls off screen.
+  {
     const nextEx = exerciseList[exIdx + 1];
-    const nextHist = getExHistory(history, nextEx.name);
-    const nextLast = nextHist.length > 0 ? nextHist[nextHist.length - 1] : null;
-
-    const nextCard = h('div', { className: 'card-sm', style: {
-      marginTop: '24px',
-      opacity: '0.8',
-    }});
-    nextCard.appendChild(h('div', { className: 'eyebrow', style: { marginBottom: '6px' } }, 'Coming up next'));
-
-    const nameRow = h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px' } });
-    nameRow.appendChild(h('span', { style: { fontSize: '15px', fontWeight: 600, color: 'var(--text)' } }, nextEx.name));
-    nameRow.appendChild(h('span', { className: `pill ${pillClass(nextEx.type)}` }, pillLabel(nextEx.type)));
-    nextCard.appendChild(nameRow);
-
-    if (nextLast) {
-      const parts = [];
-      if (nextLast.weight) parts.push(`${nextLast.weight} ${nextLast.weightUnit || 'lbs'}`);
-      if (nextLast.sets?.length) parts.push(nextLast.sets.map(s => fmtVal(s, nextEx.type)).join(' / '));
-      if (parts.length > 0) {
-        nextCard.appendChild(h('div', { style: { fontSize: '13px', color: 'var(--text-dim)', marginTop: '6px' } }, parts.join(' · ')));
-      }
-    } else {
-      nextCard.appendChild(h('div', { style: { fontSize: '13px', color: 'var(--text-dim)', marginTop: '6px' } }, 'No previous data'));
-    }
-
-    frag.appendChild(nextCard);
-  }
-
-  // Exercise manager toggle
-  const managerBtn = h('button', { className: 'btn btn-ghost', style: { marginTop: '18px', fontSize: '14px' },
-    onClick: () => setState({ showExerciseManager: !state.showExerciseManager }) },
-    state.showExerciseManager ? 'Hide exercise list' : 'Edit exercise list');
-  frag.appendChild(managerBtn);
-
-  // Exercise manager section
-  if (state.showExerciseManager) {
-    const mgr = h('div', { style: { marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' } });
-    exerciseList.forEach((mex, i) => {
-      const isDone = i < exIdx;
-      const isCurrent = i === exIdx;
-      const isUpcoming = i > exIdx;
-      const row = h('div', { 'data-reorder-row': '1', className: 'card-sm', style: {
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        background: isCurrent ? 'var(--jade-soft)' : 'var(--surface)',
-        opacity: isDone ? '0.5' : '1',
-      }});
-      const left = h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 } });
-      if (isUpcoming) {
-        const handle = h('span', { style: { color: 'var(--text-dim)', cursor: 'grab', padding: '4px 2px 4px 0', flexShrink: 0, lineHeight: 1, userSelect: 'none', display: 'inline-flex', alignItems: 'center' } });
-        handle.innerHTML = '<svg width="9" height="14" viewBox="0 0 9 14" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><circle cx="2" cy="2" r="1.2"/><circle cx="7" cy="2" r="1.2"/><circle cx="2" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="2" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg>';
-        attachDragHandle(handle, mgr, '[data-reorder-row]', i, (idx) => idx > exIdx, (from, to) => {
-          const l = [...state.exerciseList]; const r = JSON.parse(JSON.stringify(state.results));
-          const [mvL] = l.splice(from, 1); const [mvR] = r.splice(from, 1);
-          l.splice(to, 0, mvL); r.splice(to, 0, mvR);
-          setState({ exerciseList: l, results: r });
-        });
-        left.appendChild(handle);
-      } else {
-        left.appendChild(h('span', { style: { fontSize: '16px', color: 'transparent', padding: '0 4px 0 0', flexShrink: 0, lineHeight: 1 } }, '⠿'));
-      }
-      left.appendChild(h('span', { className: 'num', style: { fontSize: '14px', color: 'var(--text-dim)', width: '14px', flexShrink: 0 } }, String(i + 1)));
-      left.appendChild(h('span', { style: { fontSize: '16px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: isCurrent ? 'var(--jade)' : 'var(--text)', flex: 1, minWidth: 0 } }, mex.name));
-      left.appendChild(h('span', { className: `pill ${pillClass(mex.type)}` }, pillLabel(mex.type)));
-      if (isCurrent) left.appendChild(h('span', { style: { fontSize: '11px', color: 'var(--jade)', fontWeight: 700, letterSpacing: '0.04em' } }, 'NOW'));
-      row.appendChild(left);
-
-      if (isUpcoming) {
-        const controls = h('div', { style: { display: 'flex', gap: '2px', flexShrink: 0, marginLeft: '8px' } });
-        controls.appendChild(h('button', { style: { background: 'none', border: 'none', color: 'var(--text-dim)', fontSize: '18px', padding: '4px 8px', fontFamily: 'var(--font-ui)', cursor: 'pointer' },
-          onClick: () => {
-            const l = state.exerciseList.filter((_, j) => j !== i);
-            const r = state.results.filter((_, j) => j !== i);
-            setState({ exerciseList: l, results: r });
-          } }, '×'));
-        row.appendChild(controls);
-      }
-      mgr.appendChild(row);
+    const row = h('button', {
+      className: 'card-sm card-btn',
+      style: { marginTop: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '12px 16px', border: 'none' },
+      'aria-label': `${nextEx ? `Up next: ${nextEx.name}. ` : ''}Open exercise list`,
+      onClick: () => setState({ showExerciseManager: true }),
     });
-
-    // Add exercise button (opens picker)
-    mgr.appendChild(h('button', { className: 'btn btn-ghost', style: { marginTop: '8px', fontSize: '14px', borderStyle: 'dashed' }, onClick: () => {
-      setState({ showExercisePicker: true, pickerContext: 'logging', pickerQuery: '', pickerCreating: false });
-    }}, '+ Add exercise'));
-
-    frag.appendChild(mgr);
+    const left = h('div', { style: { minWidth: 0, flex: 1 } });
+    if (nextEx) {
+      const nextHist = getExHistory(history, nextEx.name);
+      const nextLast = nextHist.length > 0 ? nextHist[nextHist.length - 1] : null;
+      const parts = [];
+      if (nextLast?.weight) parts.push(`${nextLast.weight} ${nextLast.weightUnit || 'lbs'}`);
+      if (nextLast?.sets?.length) parts.push(nextLast.sets.map(s => fmtVal(s, nextEx.type)).join('/'));
+      left.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', fontWeight: 600, letterSpacing: '0.04em' } }, 'UP NEXT'));
+      left.appendChild(h('div', { style: { fontSize: '15px', fontWeight: 600, color: 'var(--text)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        nextEx.name, parts.length ? h('span', { style: { fontSize: '13px', fontWeight: 500, color: 'var(--text-dim)', marginLeft: '8px' } }, parts.join(' · ')) : null));
+    } else {
+      left.appendChild(h('div', { style: { fontSize: '15px', fontWeight: 600, color: 'var(--text-muted)' } }, 'Last exercise'));
+    }
+    row.appendChild(left);
+    row.appendChild(h('span', { style: { fontSize: '13px', color: 'var(--text-muted)', fontWeight: 600, flexShrink: 0 } }, `Exercises (${exerciseList.length}) ›`));
+    frag.appendChild(row);
   }
 
+  if (state.showExerciseManager) frag.appendChild(renderExerciseManagerSheet());
   if (state.showNotesSheet) frag.appendChild(renderNotesSheet());
   if (state.showExercisePicker) frag.appendChild(renderExercisePicker());
 
   return frag;
 }
 
+function renderExerciseManagerSheet() {
+  const { exerciseList, exIdx } = state;
+  const mgr = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+  exerciseList.forEach((mex, i) => {
+    const isDone = i < exIdx;
+    const isCurrent = i === exIdx;
+    const isUpcoming = i > exIdx;
+    const row = h('div', { 'data-reorder-row': '1', className: 'card-sm', style: {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px',
+      background: isCurrent ? 'var(--jade-soft)' : 'var(--surface-alt)',
+      opacity: isDone ? '0.5' : '1',
+    }});
+    const left = h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 } });
+    if (isUpcoming) {
+      const handle = h('span', { style: { color: 'var(--text-dim)', cursor: 'grab', padding: '4px 2px 4px 0', flexShrink: 0, lineHeight: 1, userSelect: 'none', display: 'inline-flex', alignItems: 'center', touchAction: 'none' } });
+      handle.innerHTML = '<svg width="9" height="14" viewBox="0 0 9 14" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><circle cx="2" cy="2" r="1.2"/><circle cx="7" cy="2" r="1.2"/><circle cx="2" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="2" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg>';
+      attachDragHandle(handle, mgr, '[data-reorder-row]', i, (idx) => idx > exIdx, (from, to) => {
+        const l = [...state.exerciseList]; const r = JSON.parse(JSON.stringify(state.results));
+        const [mvL] = l.splice(from, 1); const [mvR] = r.splice(from, 1);
+        l.splice(to, 0, mvL); r.splice(to, 0, mvR);
+        setState({ exerciseList: l, results: r });
+      });
+      left.appendChild(handle);
+    } else {
+      left.appendChild(h('span', { style: { width: '11px', flexShrink: 0 } }));
+    }
+    left.appendChild(h('span', { className: 'num', style: { fontSize: '14px', color: 'var(--text-dim)', width: '14px', flexShrink: 0 } }, String(i + 1)));
+    left.appendChild(h('span', { style: { fontSize: '16px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: isCurrent ? 'var(--jade)' : 'var(--text)', flex: 1, minWidth: 0 } }, mex.name));
+    left.appendChild(h('span', { className: `pill ${pillClass(mex.type)}` }, pillLabel(mex.type)));
+    if (isCurrent) left.appendChild(h('span', { style: { fontSize: '11px', color: 'var(--jade)', fontWeight: 700, letterSpacing: '0.04em' } }, 'NOW'));
+    row.appendChild(left);
+
+    if (isUpcoming) {
+      row.appendChild(h('button', {
+        'aria-label': `Remove ${mex.name}`,
+        style: { background: 'none', border: 'none', color: 'var(--text-dim)', fontSize: '18px', padding: '4px 8px', marginLeft: '6px', fontFamily: 'var(--font-ui)', cursor: 'pointer', flexShrink: 0 },
+        onClick: () => {
+          const l = state.exerciseList.filter((_, j) => j !== i);
+          const r = state.results.filter((_, j) => j !== i);
+          setState({ exerciseList: l, results: r });
+        } }, '×'));
+    }
+    mgr.appendChild(row);
+  });
+
+  mgr.appendChild(h('button', { className: 'btn btn-ghost', style: { marginTop: '6px', fontSize: '15px', padding: '14px', borderStyle: 'dashed' }, onClick: () => {
+    setState({ showExerciseManager: false, showExercisePicker: true, pickerContext: 'logging', pickerQuery: '', pickerCreating: false });
+  }}, '+ Add exercise'));
+
+  return renderSheet('Exercises', mgr, { onClose: () => setState({ showExerciseManager: false }) });
+}
+
 function confirmWeightAction() {
-  const w = evalWeightExpr(state.weight);
-  if (w == null || w <= 0) return;
+  const parsed = parseWeightEntry(state.weight);
+  if (!parsed) {
+    // Never fail silently — a no-op button reads as a frozen app.
+    setState({ weightError: (state.weight || '').trim()
+      ? `Couldn't read "${state.weight.trim()}". Enter a number, like 45 or 20+11.3*2.`
+      : 'Enter a weight first.' });
+    return;
+  }
+  const unit = parsed.unit || state.weightUnit;
   const results = [...state.results];
-  results[state.exIdx] = { ...results[state.exIdx], weight: roundWeight(w), weightUnit: state.weightUnit };
-  setState({ results, weightConfirmed: true });
+  results[state.exIdx] = { ...results[state.exIdx], weight: roundWeight(parsed.value), weightUnit: unit };
+  setState({ results, weightUnit: unit, weightConfirmed: true, weightError: null });
 }
 
 function logSetAction() {
@@ -2119,11 +2372,21 @@ function logSetAction() {
   else { value = parseInt(inputVal); if (isNaN(value) || value <= 0) return; }
 
   const newResults = JSON.parse(JSON.stringify(results));
-  newResults[exIdx].sets.push(value);
-  if (!newResults[exIdx].setWeights) newResults[exIdx].setWeights = [];
-  newResults[exIdx].setWeights.push(newResults[exIdx].weight ?? null);
+  const r = newResults[exIdx];
+  const split = ex.bilateral && ex.type !== 'timed' && r.uneven && state.inputL != null && state.inputR != null
+    ? { l: state.inputL, r: state.inputR } : null;
+  if (split) value = split.l + split.r;
+  r.sets.push(value);
+  if (!r.setWeights) r.setWeights = [];
+  r.setWeights.push(r.weight ?? null);
+  if (split || r.sides) {
+    if (!r.sides) r.sides = [];
+    while (r.sides.length < r.sets.length - 1) r.sides.push(null);
+    r.sides.push(split);
+  }
 
   // The last set moves straight on to the next exercise (or Review).
+  // Side inputs stay put so the next set starts from the same split.
   resetStopwatch();
   if (setIdx + 1 >= DEFAULT_SETS) { advanceExercise(newResults); return; }
   setState({ results: newResults, setIdx: setIdx + 1, inputVal: '' });
@@ -2135,6 +2398,7 @@ function skipSetAction() {
   newResults[state.exIdx].sets.push('skip');
   if (!newResults[state.exIdx].setWeights) newResults[state.exIdx].setWeights = [];
   newResults[state.exIdx].setWeights.push(null);
+  if (newResults[state.exIdx].sides) newResults[state.exIdx].sides.push(null);
   if (state.setIdx + 1 < DEFAULT_SETS) {
     setState({ results: newResults, setIdx: state.setIdx + 1, inputVal: '' });
   } else {
@@ -2147,7 +2411,7 @@ function finishEarlyAction() { advanceExercise(state.results); }
 function advanceExercise(results) {
   resetStopwatch();
   if (state.exIdx + 1 < state.exerciseList.length) {
-    setState({ results, exIdx: state.exIdx + 1, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, inputVal: '' });
+    setState({ results, exIdx: state.exIdx + 1, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, weightError: null, inputVal: '', inputL: null, inputR: null });
   } else {
     // Point setIdx past the logged sets so Back from Review doesn't offer to
     // re-log the final set as an extra one.
@@ -2162,34 +2426,30 @@ function undoAction() {
 
   // If weight was confirmed but no sets logged yet, un-confirm weight
   if (state.weightConfirmed && result.sets.length === 0) {
-    setState({ weightConfirmed: false });
+    setState({ weightConfirmed: false, weightError: null });
     return;
   }
 
   // If current exercise has logged sets, pop the last one
   if (result.sets.length > 0) {
     const newResults = JSON.parse(JSON.stringify(results));
-    newResults[exIdx].sets.pop();
-    if (newResults[exIdx].setWeights?.length) newResults[exIdx].setWeights.pop();
+    popLastSet(newResults[exIdx]);
     const newSetIdx = newResults[exIdx].sets.length;
-    setState({ results: newResults, setIdx: newSetIdx, inputVal: '' });
+    setState({ results: newResults, setIdx: newSetIdx, inputVal: '', inputL: null, inputR: null });
     return;
   }
 
   // No sets logged for current exercise, go back to previous exercise
   if (exIdx > 0) {
     const newResults = JSON.parse(JSON.stringify(results));
-    if (newResults[exIdx - 1].sets.length > 0) {
-      newResults[exIdx - 1].sets.pop();
-      if (newResults[exIdx - 1].setWeights?.length) newResults[exIdx - 1].setWeights.pop();
-    }
+    if (newResults[exIdx - 1].sets.length > 0) popLastSet(newResults[exIdx - 1]);
     const prevSets = newResults[exIdx - 1].sets;
     const prevEx = exerciseList[exIdx - 1];
     setState({
       results: newResults,
       exIdx: exIdx - 1,
       setIdx: prevSets.length,
-      inputVal: '',
+      inputVal: '', inputL: null, inputR: null,
       weightConfirmed: prevEx.type !== 'weighted' || newResults[exIdx - 1].weight != null,
     });
     return;
@@ -2259,19 +2519,33 @@ function renderReview() {
         style: { cursor: isSkip ? 'default' : 'pointer', fontFamily: 'var(--font-ui)', color: 'var(--text)' },
         onClick: () => {
           if (isSkip) return;
-          const newVal = prompt(`Set ${sIdx + 1} (${ex.type === 'timed' ? 'time e.g. 1m15s' : 'reps'}):`, ex.type === 'timed' ? formatTime(s) : String(s));
+          // Single-side exercises also take "left/right", e.g. 8/7.
+          const canSplit = ex.bilateral && ex.type !== 'timed';
+          const curSd = sideSplit(ex, sIdx);
+          const hint = ex.type === 'timed' ? 'time e.g. 1m15s' : canSplit ? 'reps, or left/right e.g. 8/7' : 'reps';
+          const newVal = prompt(`Set ${sIdx + 1} (${hint}):`, ex.type === 'timed' ? formatTime(s) : curSd ? `${curSd.l}/${curSd.r}` : String(s));
           if (!newVal) return;
-          let parsed;
-          if (ex.type === 'timed') { parsed = parseTimeInput(newVal); } else { parsed = parseInt(newVal); }
+          let parsed, split = null;
+          const m = canSplit && /^\s*(\d+)\s*[\/,]\s*(\d+)\s*$/.exec(newVal);
+          if (m) { split = { l: +m[1], r: +m[2] }; parsed = split.l + split.r; }
+          else if (ex.type === 'timed') { parsed = parseTimeInput(newVal); } else { parsed = parseInt(newVal); }
           if (parsed && parsed > 0) {
             const newResults = JSON.parse(JSON.stringify(state.results));
-            newResults[eIdx].sets[sIdx] = parsed;
+            const r = newResults[eIdx];
+            r.sets[sIdx] = parsed;
+            if (split || r.sides) {
+              if (!r.sides) r.sides = [];
+              while (r.sides.length < r.sets.length) r.sides.push(null);
+              r.sides[sIdx] = split;
+            }
             setState({ results: newResults });
           }
         }
       });
       btn.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: isSkip ? 'var(--warn)' : 'var(--text)' } }, fmtVal(s, ex.type)));
       btn.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' } }, `Set ${sIdx + 1}`));
+      const rSd = sideSplit(ex, sIdx);
+      if (isUnevenSplit(rSd)) btn.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--amber)', marginTop: '2px', fontWeight: 600 } }, fmtSides(rSd)));
       if (variedW && exSetWeights[sIdx] != null && !isSkip) {
         btn.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px', fontWeight: 600 } }, `${exSetWeights[sIdx]} ${ex.weightUnit}`));
       }
@@ -2289,7 +2563,9 @@ function renderReview() {
   });
   frag.appendChild(list);
 
-  frag.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', textAlign: 'center', marginBottom: '16px' } }, 'Tap any value to edit · skipped sets stay as-is'));
+  const anySplit = state.results.some(r => r.bilateral && r.type !== 'timed');
+  frag.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', textAlign: 'center', marginBottom: '16px' } },
+    'Tap any value to edit · skipped sets stay as-is' + (anySplit ? ' · single-side sets take L/R, e.g. 8/7' : '')));
 
   // Notes
   frag.appendChild(h('div', { className: 'eyebrow' }, 'Session notes (optional)'));
@@ -2375,6 +2651,8 @@ function renderWorkoutDetail() {
       const setBox = h('div', { className: isSkip ? 'set-box set-box-skip' : 'set-box' });
       setBox.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: isSkip ? 'var(--warn)' : 'var(--text)' } }, fmtVal(s, ex.type)));
       setBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' } }, `Set ${sIdx + 1}`));
+      const dSd = sideSplit(ex, sIdx);
+      if (isUnevenSplit(dSd)) setBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--amber)', marginTop: '2px', fontWeight: 600 } }, fmtSides(dSd)));
       if (varied && setWeights[sIdx] != null && !isSkip) {
         setBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px', fontWeight: 600 } }, `${setWeights[sIdx]} ${ex.weightUnit}`));
       }
@@ -2844,7 +3122,10 @@ function renderProgressDetail(frag) {
     row.appendChild(h('span', { style: { color: 'var(--text-muted)', fontSize: '13px' } }, new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })));
     const right = h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center' } });
     if (d.weight) right.appendChild(h('span', { className: 'pill pill-weight' }, `${d.weight}${d.weightUnit || 'lbs'}`));
-    right.appendChild(h('span', { className: 'num', style: { color: 'var(--text)', fontSize: '15px' } }, d.sets.map(s => fmtVal(s, exInfo.type)).join(' / ')));
+    right.appendChild(h('span', { className: 'num', style: { color: 'var(--text)', fontSize: '15px' } }, d.sets.map((s, i) => {
+      const sd = sideSplit(d, i);
+      return fmtVal(s, exInfo.type) + (isUnevenSplit(sd) ? ` (${sd.l}/${sd.r})` : '');
+    }).join(' / ')));
     const e1 = calcSessionE1RM(d);
     if (e1 > 0) right.appendChild(h('span', { className: 'num', style: { color: 'var(--text-dim)', fontSize: '12px' } }, `1RM ${e1}`));
     row.appendChild(right);
