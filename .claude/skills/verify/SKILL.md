@@ -48,3 +48,8 @@ Drive with Playwright (`chromium` at `/opt/pw-browsers/chromium` on remote runne
   `hidden: true` tombstones in the `workoutTypes` store.
 - The weight field accepts a trailing unit ("45 lbs", "20kg") and shows an
   inline error (`[role=status]`) instead of silently ignoring bad input.
+- Single-side (`bilateral`) non-timed exercises show an **Uneven sides**
+  toggle under the stepper; it swaps in Left/Right steppers (buttons labeled
+  "Left reps plus 1" etc.). Splits are stored as `sides: [{l, r} | null]`
+  parallel to `sets` (which keeps the total). Split Squats in Push + Legs is
+  a convenient one to test. Review accepts "8/7" when editing such a set.

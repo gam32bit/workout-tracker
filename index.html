@@ -196,6 +196,13 @@ h1 { font-family: var(--font-disp); font-size: 32px; font-weight: 700; letter-sp
   font-family: var(--font-disp); font-variant-numeric: tabular-nums; font-weight: 600;
   font-size: 80px; line-height: 1; padding: 0 6px; min-width: 100px;
 }
+.stepper-btn.stepper-compact { width: 44px; height: 44px; border-radius: 22px; font-size: 22px; }
+.stepper-num.stepper-compact { font-size: 48px; min-width: 62px; padding: 0 2px; }
+.side-toggle {
+  background: none; border: 1px solid var(--line); color: var(--text-muted); border-radius: 999px;
+  padding: 6px 14px; font-size: 13px; font-weight: 600; font-family: var(--font-ui); cursor: pointer;
+}
+.side-toggle[aria-pressed="true"] { background: var(--jade-soft); color: var(--jade); border-color: rgba(95,211,168,0.35); }
 .stepper-input {
   position: absolute; opacity: 0; pointer-events: none; width: 0; height: 0;
 }
@@ -759,6 +766,23 @@ function fmtVal(v, type) {
   return type === 'timed' ? formatTime(v) : String(v);
 }
 
+// Single-side exercises can record an uneven set as { l, r } in ex.sides
+// (parallel to ex.sets). ex.sets always holds the total, so deltas, 1RM and
+// charts work the same whether or not a split was logged.
+function sideSplit(ex, i) {
+  const sd = ex?.sides?.[i];
+  return sd && typeof sd.l === 'number' && typeof sd.r === 'number' ? sd : null;
+}
+function fmtSides(sd) { return `${sd.l}L · ${sd.r}R`; }
+function isUnevenSplit(sd) { return !!sd && sd.l !== sd.r; }
+
+// Remove the last logged set (and its weight / side split) from a result.
+function popLastSet(r) {
+  r.sets.pop();
+  if (r.setWeights?.length > r.sets.length) r.setWeights.length = r.sets.length;
+  if (r.sides?.length > r.sets.length) r.sides.length = r.sets.length;
+}
+
 function getLastForType(history, type) {
   for (let i = history.length - 1; i >= 0; i--) if (history[i].workoutType === type) return history[i];
   return null;
@@ -953,6 +977,7 @@ function attachDragHandle(handleEl, listEl, rowSelector, fromIdx, isDraggable, o
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null) continue;
     if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
     else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k === 'className') el.className = v;
@@ -1055,25 +1080,27 @@ function microSpark(vals, { color = 'var(--text-muted)', dotColor = 'var(--jade)
 
 // Numeric stepper: − [tappable num] +. Tapping the num focuses an invisible
 // numeric input so the OS keyboard can override the stepped value.
-function numStepper({ value, min = 0, max = 999, step = 1, bigStep = null, onChange }) {
-  const gap = bigStep ? '12px' : '24px';
+function numStepper({ value, min = 0, max = 999, step = 1, bigStep = null, onChange, compact = false, label = null }) {
+  const gap = compact ? '6px' : bigStep ? '12px' : '24px';
   const wrap = h('div', { style: { display: 'flex', justifyContent: 'center', alignItems: 'center', gap, position: 'relative' } });
   const cur = { v: typeof value === 'number' ? value : (parseInt(value) || 0) };
   const bigMinus = bigStep ? h('button', { className: 'stepper-btn-lg', onClick: () => set(cur.v - bigStep) }, '−' + bigStep) : null;
   const bigPlus  = bigStep ? h('button', { className: 'stepper-btn-lg', onClick: () => set(cur.v + bigStep) }, '+' + bigStep) : null;
-  const minus = h('button', { className: 'stepper-btn', onClick: () => set(cur.v - step) }, '−');
-  const plus  = h('button', { className: 'stepper-btn', onClick: () => set(cur.v + step) }, '+');
-  const display = h('button', { className: 'stepper-num', onClick: () => { input.focus(); input.select(); } }, String(cur.v));
+  const sfx = compact ? ' stepper-compact' : '';
+  const minus = h('button', { className: 'stepper-btn' + sfx, 'aria-label': label ? `${label} minus ${step}` : null, onClick: () => set(cur.v - step) }, '−');
+  const plus  = h('button', { className: 'stepper-btn' + sfx, 'aria-label': label ? `${label} plus ${step}` : null, onClick: () => set(cur.v + step) }, '+');
+  const display = h('button', { className: 'stepper-num' + sfx, 'aria-label': label ? `${label}: ${cur.v}. Tap to type` : null, onClick: () => { input.focus(); input.select(); } }, String(cur.v));
   const input = h('input', { className: 'stepper-input', type: 'number', inputMode: 'numeric',
-    value: String(cur.v) });
+    'aria-label': label, value: String(cur.v) });
   input.addEventListener('input', (e) => {
     const n = parseInt(e.target.value);
-    if (!isNaN(n)) { cur.v = clamp(n); display.textContent = String(cur.v); onChange && onChange(cur.v); }
+    if (!isNaN(n)) { cur.v = clamp(n); display.textContent = String(cur.v); if (label) display.setAttribute('aria-label', `${label}: ${cur.v}. Tap to type`); onChange && onChange(cur.v); }
   });
   function clamp(n) { return Math.max(min, Math.min(max, n)); }
   function set(n) {
     cur.v = clamp(n);
     display.textContent = String(cur.v);
+    if (label) display.setAttribute('aria-label', `${label}: ${cur.v}. Tap to type`);
     input.value = String(cur.v);
     onChange && onChange(cur.v);
   }
@@ -1146,6 +1173,8 @@ let state = {
   weightConfirmed: false,
   weightError: null,
   inputVal: '',
+  inputL: null,
+  inputR: null,
   notes: '',
   startedAt: null,
   workoutDate: null,
@@ -1267,7 +1296,7 @@ function renderHome() {
         notes: inProgress.notes || '',
         weightConfirmed: !!inProgress.weightConfirmed,
         weightUnit: inProgress.weightUnit || 'lbs',
-        weight: '', inputVal: typeof inProgress.inputVal === 'string' ? inProgress.inputVal : '',
+        weight: '', inputL: null, inputR: null, inputVal: typeof inProgress.inputVal === 'string' ? inProgress.inputVal : '',
         // Older snapshots have no startedAt; last activity is the best guess.
         startedAt: inProgress.startedAt || inProgress.savedAt || null,
         workoutDate: null, showDatePicker: false, showExerciseManager: false,
@@ -1786,7 +1815,7 @@ function renderEditList() {
     weightSeededExIdx = null;
     resetStopwatch();
     setState({
-      screen: 'logging', exIdx: 0, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, weightError: null, inputVal: '',
+      screen: 'logging', exIdx: 0, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, weightError: null, inputVal: '', inputL: null, inputR: null,
       showExerciseManager: false,
       notes: '',
       startedAt: new Date().toISOString(),
@@ -1900,6 +1929,8 @@ function renderLogging() {
         const box = h('div', { className: s === 'skip' ? 'set-box set-box-skip' : 'set-box set-box-done', style: { padding: '9px 0' } });
         box.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: s === 'skip' ? 'var(--warn)' : 'var(--jade)' } }, fmtVal(s, ex.type)));
         box.appendChild(small(`Set ${i + 1}${lastVal != null ? ` · last ${fmtVal(lastVal, ex.type)}` : ''}`, 'var(--text-dim)', { marginTop: '2px' }));
+        const sd = sideSplit(result, i);
+        if (isUnevenSplit(sd)) box.appendChild(small(fmtSides(sd), 'var(--amber)', { fontWeight: 600, marginTop: '2px' }));
         const setWeight = resultSetWeights[i] != null ? resultSetWeights[i] : result.weight;
         const d = buildDelta(s, setWeight, result.weightUnit, lastVal, lastData?.weight, lastData?.weightUnit, ex.type);
         if (d) box.appendChild(small(d.text, d.color, { fontWeight: 600, marginTop: '3px' }));
@@ -2156,21 +2187,65 @@ function renderLogging() {
         const startV = parseInt(initialStr);
         state.inputVal = String(!isNaN(startV) ? startV : 0);
       }
-      const initV = parseInt(state.inputVal) || 0;
-      const stepper = numStepper({
-        value: initV, min: 0, max: 999, step: 1, bigStep: 5,
-        onChange: (v) => { state.inputVal = String(v); updatePreview(state.inputVal); },
-      });
-      stepper.style.marginTop = '6px';
-      block.appendChild(stepper);
+      if (ex.bilateral && result.uneven) {
+        // Separate left / right counters; their sum is the set's total.
+        if (state.inputL == null || state.inputR == null) {
+          const prevSplit = [...(result.sides || [])].reverse().find(sd => sd);
+          if (prevSplit) { state.inputL = prevSplit.l; state.inputR = prevSplit.r; }
+          else {
+            const t = parseInt(state.inputVal) || 0;
+            state.inputL = Math.ceil(t / 2); state.inputR = Math.floor(t / 2);
+          }
+        }
+        state.inputVal = String(state.inputL + state.inputR);
+        const totalEl = h('div', { style: { fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' } });
+        const syncTotal = () => {
+          state.inputVal = String(state.inputL + state.inputR);
+          totalEl.textContent = `= ${state.inputVal} total`;
+          updatePreview(state.inputVal);
+        };
+        const pair = h('div', { style: { display: 'flex', justifyContent: 'center', gap: '24px', marginTop: '6px' } });
+        [['l', 'Left'], ['r', 'Right']].forEach(([k, name]) => {
+          const col = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center' } });
+          col.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', fontWeight: 600 } }, name));
+          col.appendChild(numStepper({
+            value: k === 'l' ? state.inputL : state.inputR, min: 0, max: 999, step: 1, compact: true, label: `${name} reps`,
+            onChange: (v) => { if (k === 'l') state.inputL = v; else state.inputR = v; syncTotal(); },
+          }));
+          pair.appendChild(col);
+        });
+        block.appendChild(pair);
+        block.appendChild(totalEl);
+        totalEl.textContent = `= ${state.inputVal} total`;
+      } else {
+        const initV = parseInt(state.inputVal) || 0;
+        const stepper = numStepper({
+          value: initV, min: 0, max: 999, step: 1, bigStep: 5,
+          onChange: (v) => { state.inputVal = String(v); updatePreview(state.inputVal); },
+        });
+        stepper.style.marginTop = '6px';
+        block.appendChild(stepper);
+      }
     }
 
     block.appendChild(previewEl);
     updatePreview(state.inputVal);
 
-    if (ex.bilateral) {
-      block.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic', marginTop: '6px' } },
-        'Total both sides (e.g. 16 = 8L + 8R)'));
+    if (ex.bilateral && !isTimed) {
+      const sideRow = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', marginTop: '8px' } });
+      if (!result.uneven) sideRow.appendChild(h('span', { style: { fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic' } }, 'Total both sides'));
+      sideRow.appendChild(h('button', {
+        className: 'side-toggle', 'aria-pressed': result.uneven ? 'true' : 'false',
+        onClick: () => {
+          const newResults = JSON.parse(JSON.stringify(state.results));
+          newResults[exIdx].uneven = !result.uneven;
+          // Turning it off keeps the current total in the single stepper.
+          setState({ results: newResults, inputL: null, inputR: null });
+        },
+      }, result.uneven ? 'Uneven sides ✓' : 'Uneven sides'));
+      block.appendChild(sideRow);
+    } else if (ex.bilateral) {
+      block.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', fontStyle: 'italic', marginTop: '6px' } }, 'Total both sides'));
     }
 
     frag.appendChild(block);
@@ -2297,11 +2372,21 @@ function logSetAction() {
   else { value = parseInt(inputVal); if (isNaN(value) || value <= 0) return; }
 
   const newResults = JSON.parse(JSON.stringify(results));
-  newResults[exIdx].sets.push(value);
-  if (!newResults[exIdx].setWeights) newResults[exIdx].setWeights = [];
-  newResults[exIdx].setWeights.push(newResults[exIdx].weight ?? null);
+  const r = newResults[exIdx];
+  const split = ex.bilateral && ex.type !== 'timed' && r.uneven && state.inputL != null && state.inputR != null
+    ? { l: state.inputL, r: state.inputR } : null;
+  if (split) value = split.l + split.r;
+  r.sets.push(value);
+  if (!r.setWeights) r.setWeights = [];
+  r.setWeights.push(r.weight ?? null);
+  if (split || r.sides) {
+    if (!r.sides) r.sides = [];
+    while (r.sides.length < r.sets.length - 1) r.sides.push(null);
+    r.sides.push(split);
+  }
 
   // The last set moves straight on to the next exercise (or Review).
+  // Side inputs stay put so the next set starts from the same split.
   resetStopwatch();
   if (setIdx + 1 >= DEFAULT_SETS) { advanceExercise(newResults); return; }
   setState({ results: newResults, setIdx: setIdx + 1, inputVal: '' });
@@ -2313,6 +2398,7 @@ function skipSetAction() {
   newResults[state.exIdx].sets.push('skip');
   if (!newResults[state.exIdx].setWeights) newResults[state.exIdx].setWeights = [];
   newResults[state.exIdx].setWeights.push(null);
+  if (newResults[state.exIdx].sides) newResults[state.exIdx].sides.push(null);
   if (state.setIdx + 1 < DEFAULT_SETS) {
     setState({ results: newResults, setIdx: state.setIdx + 1, inputVal: '' });
   } else {
@@ -2325,7 +2411,7 @@ function finishEarlyAction() { advanceExercise(state.results); }
 function advanceExercise(results) {
   resetStopwatch();
   if (state.exIdx + 1 < state.exerciseList.length) {
-    setState({ results, exIdx: state.exIdx + 1, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, weightError: null, inputVal: '' });
+    setState({ results, exIdx: state.exIdx + 1, setIdx: 0, weight: '', weightUnit: 'lbs', weightConfirmed: false, weightError: null, inputVal: '', inputL: null, inputR: null });
   } else {
     // Point setIdx past the logged sets so Back from Review doesn't offer to
     // re-log the final set as an extra one.
@@ -2347,27 +2433,23 @@ function undoAction() {
   // If current exercise has logged sets, pop the last one
   if (result.sets.length > 0) {
     const newResults = JSON.parse(JSON.stringify(results));
-    newResults[exIdx].sets.pop();
-    if (newResults[exIdx].setWeights?.length) newResults[exIdx].setWeights.pop();
+    popLastSet(newResults[exIdx]);
     const newSetIdx = newResults[exIdx].sets.length;
-    setState({ results: newResults, setIdx: newSetIdx, inputVal: '' });
+    setState({ results: newResults, setIdx: newSetIdx, inputVal: '', inputL: null, inputR: null });
     return;
   }
 
   // No sets logged for current exercise, go back to previous exercise
   if (exIdx > 0) {
     const newResults = JSON.parse(JSON.stringify(results));
-    if (newResults[exIdx - 1].sets.length > 0) {
-      newResults[exIdx - 1].sets.pop();
-      if (newResults[exIdx - 1].setWeights?.length) newResults[exIdx - 1].setWeights.pop();
-    }
+    if (newResults[exIdx - 1].sets.length > 0) popLastSet(newResults[exIdx - 1]);
     const prevSets = newResults[exIdx - 1].sets;
     const prevEx = exerciseList[exIdx - 1];
     setState({
       results: newResults,
       exIdx: exIdx - 1,
       setIdx: prevSets.length,
-      inputVal: '',
+      inputVal: '', inputL: null, inputR: null,
       weightConfirmed: prevEx.type !== 'weighted' || newResults[exIdx - 1].weight != null,
     });
     return;
@@ -2437,19 +2519,33 @@ function renderReview() {
         style: { cursor: isSkip ? 'default' : 'pointer', fontFamily: 'var(--font-ui)', color: 'var(--text)' },
         onClick: () => {
           if (isSkip) return;
-          const newVal = prompt(`Set ${sIdx + 1} (${ex.type === 'timed' ? 'time e.g. 1m15s' : 'reps'}):`, ex.type === 'timed' ? formatTime(s) : String(s));
+          // Single-side exercises also take "left/right", e.g. 8/7.
+          const canSplit = ex.bilateral && ex.type !== 'timed';
+          const curSd = sideSplit(ex, sIdx);
+          const hint = ex.type === 'timed' ? 'time e.g. 1m15s' : canSplit ? 'reps, or left/right e.g. 8/7' : 'reps';
+          const newVal = prompt(`Set ${sIdx + 1} (${hint}):`, ex.type === 'timed' ? formatTime(s) : curSd ? `${curSd.l}/${curSd.r}` : String(s));
           if (!newVal) return;
-          let parsed;
-          if (ex.type === 'timed') { parsed = parseTimeInput(newVal); } else { parsed = parseInt(newVal); }
+          let parsed, split = null;
+          const m = canSplit && /^\s*(\d+)\s*[\/,]\s*(\d+)\s*$/.exec(newVal);
+          if (m) { split = { l: +m[1], r: +m[2] }; parsed = split.l + split.r; }
+          else if (ex.type === 'timed') { parsed = parseTimeInput(newVal); } else { parsed = parseInt(newVal); }
           if (parsed && parsed > 0) {
             const newResults = JSON.parse(JSON.stringify(state.results));
-            newResults[eIdx].sets[sIdx] = parsed;
+            const r = newResults[eIdx];
+            r.sets[sIdx] = parsed;
+            if (split || r.sides) {
+              if (!r.sides) r.sides = [];
+              while (r.sides.length < r.sets.length) r.sides.push(null);
+              r.sides[sIdx] = split;
+            }
             setState({ results: newResults });
           }
         }
       });
       btn.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: isSkip ? 'var(--warn)' : 'var(--text)' } }, fmtVal(s, ex.type)));
       btn.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' } }, `Set ${sIdx + 1}`));
+      const rSd = sideSplit(ex, sIdx);
+      if (isUnevenSplit(rSd)) btn.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--amber)', marginTop: '2px', fontWeight: 600 } }, fmtSides(rSd)));
       if (variedW && exSetWeights[sIdx] != null && !isSkip) {
         btn.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px', fontWeight: 600 } }, `${exSetWeights[sIdx]} ${ex.weightUnit}`));
       }
@@ -2467,7 +2563,9 @@ function renderReview() {
   });
   frag.appendChild(list);
 
-  frag.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', textAlign: 'center', marginBottom: '16px' } }, 'Tap any value to edit · skipped sets stay as-is'));
+  const anySplit = state.results.some(r => r.bilateral && r.type !== 'timed');
+  frag.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', textAlign: 'center', marginBottom: '16px' } },
+    'Tap any value to edit · skipped sets stay as-is' + (anySplit ? ' · single-side sets take L/R, e.g. 8/7' : '')));
 
   // Notes
   frag.appendChild(h('div', { className: 'eyebrow' }, 'Session notes (optional)'));
@@ -2553,6 +2651,8 @@ function renderWorkoutDetail() {
       const setBox = h('div', { className: isSkip ? 'set-box set-box-skip' : 'set-box' });
       setBox.appendChild(h('div', { className: 'num', style: { fontSize: '22px', color: isSkip ? 'var(--warn)' : 'var(--text)' } }, fmtVal(s, ex.type)));
       setBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px' } }, `Set ${sIdx + 1}`));
+      const dSd = sideSplit(ex, sIdx);
+      if (isUnevenSplit(dSd)) setBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--amber)', marginTop: '2px', fontWeight: 600 } }, fmtSides(dSd)));
       if (varied && setWeights[sIdx] != null && !isSkip) {
         setBox.appendChild(h('div', { style: { fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px', fontWeight: 600 } }, `${setWeights[sIdx]} ${ex.weightUnit}`));
       }
@@ -3022,7 +3122,10 @@ function renderProgressDetail(frag) {
     row.appendChild(h('span', { style: { color: 'var(--text-muted)', fontSize: '13px' } }, new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })));
     const right = h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center' } });
     if (d.weight) right.appendChild(h('span', { className: 'pill pill-weight' }, `${d.weight}${d.weightUnit || 'lbs'}`));
-    right.appendChild(h('span', { className: 'num', style: { color: 'var(--text)', fontSize: '15px' } }, d.sets.map(s => fmtVal(s, exInfo.type)).join(' / ')));
+    right.appendChild(h('span', { className: 'num', style: { color: 'var(--text)', fontSize: '15px' } }, d.sets.map((s, i) => {
+      const sd = sideSplit(d, i);
+      return fmtVal(s, exInfo.type) + (isUnevenSplit(sd) ? ` (${sd.l}/${sd.r})` : '');
+    }).join(' / ')));
     const e1 = calcSessionE1RM(d);
     if (e1 > 0) right.appendChild(h('span', { className: 'num', style: { color: 'var(--text-dim)', fontSize: '12px' } }, `1RM ${e1}`));
     row.appendChild(right);
