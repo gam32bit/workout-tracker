@@ -5,7 +5,7 @@ A lightweight, mobile-first PWA for tracking gym workouts and monitoring progres
 ## Features
 
 - **Log workouts** — Select a workout type, customize your exercise list, and log sets/reps/weight as you go
-- **Progressive overload tracking** — See how each set compares to your last session with inline deltas (+/- indicators); kg and lbs sessions are compared on a normalized scale
+- **Progressive overload tracking** — See how each set compares to your last session, with the change beside each number (est. 1RM for weighted lifts) and a "same ×N" streak when you've matched it; kg and lbs sessions are compared on a normalized scale
 - **Crash-safe sessions** — In-progress workouts are saved continuously; if the app is killed mid-session you can resume right where you left off
 - **Progress charts** — Visualize trends for any exercise over time with per-exercise history graphs
 - **Workout history** — Browse all past sessions; view full details for any workout, or delete one
@@ -15,6 +15,7 @@ A lightweight, mobile-first PWA for tracking gym workouts and monitoring progres
 - **Uneven sides** — Single-side exercises (lunges, split squats) can log left and right reps separately; the total still drives deltas and charts
 - **Flexible sets** — Three sets per exercise by default, with extra sets available on demand
 - **Undo last set** — Remove the most recently logged set while mid-session
+- **Redo any set** — Tap a logged set on the board to re-enter it (or fill in one you skipped) without undoing the sets after it
 - **Backup & restore** — Export workouts and your exercise library to a JSON file; imports validate records and skip duplicates
 - **Works offline** — Service worker caches the app for full offline use
 - **No account required** — All data is stored locally in IndexedDB; nothing leaves your device

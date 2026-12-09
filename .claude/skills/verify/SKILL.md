@@ -30,7 +30,15 @@ Drive with Playwright (`chromium` at `/opt/pw-browsers/chromium` on remote runne
 - Logging or skipping the 3rd set auto-advances to the next exercise (or to
   Review after the last one); there is no "Next exercise" button. To reach
   Review quickly, loop: Confirm weight → Skip set ×3.
-- Set deltas lead with estimated 1RM (`+N 1RM`), with volume as a sub-line.
+- Set deltas sit to the right of the set value: reps/time for unweighted
+  (`+1`, `+5s`), est. 1RM for weighted (`+6` over a tiny `1RM` label). No
+  volume line. A tie shows `same as last` / `same ×N` (sessions running,
+  today included) on its own line instead of `=`.
+- Logged set boxes on the logging board are buttons (`Set 1: 13. Tap to
+  redo`); tapping one enters redo mode (eyebrow "Redo set N", **Save set N**
+  / **Cancel**, Undo hidden). Timed input has `id="set-time-input"`.
+- Log set never no-ops silently: 0 reps or an unreadable time shows a
+  `[role=status]` error under the input.
 - The workout date defaults to the session's `startedAt` (stored in the
   `inProgressWorkout` localStorage snapshot), not the day you finish.
 - On the Review screen, skipped-set boxes are `<button>`s labeled
