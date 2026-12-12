@@ -209,6 +209,29 @@ button.set-box { font-family: var(--font-ui); color: var(--text); cursor: pointe
   position: absolute; opacity: 0; pointer-events: none; width: 0; height: 0;
 }
 
+.time-field {
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%;
+  cursor: pointer; color: var(--text); font-family: var(--font-disp); font-size: 26px; font-weight: 600;
+}
+.time-field-empty { color: var(--text-dim); font-family: var(--font-ui); font-size: 17px; font-weight: 500; }
+.time-wheel-wrap { position: relative; margin: 2px 0 14px; }
+.time-wheel-band {
+  position: absolute; left: 0; right: 0; border-radius: 12px; pointer-events: none;
+  background: var(--jade-soft); box-shadow: inset 0 0 0 1px rgba(95,211,168,0.35);
+}
+.time-wheel {
+  position: relative; overflow-y: scroll; scroll-snap-type: y mandatory; overscroll-behavior: contain;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch; outline: none; border-radius: 12px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
+          mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
+}
+.time-wheel::-webkit-scrollbar { display: none; }
+.time-wheel:focus-visible { box-shadow: 0 0 0 2px var(--jade); }
+.time-wheel-row {
+  scroll-snap-align: center; text-align: center; cursor: pointer; user-select: none; -webkit-user-select: none;
+  font-family: var(--font-disp); font-variant-numeric: tabular-nums; font-size: 20px; font-weight: 500; color: var(--text-dim);
+}
+.time-wheel-row.sel { color: var(--text); font-size: 26px; font-weight: 700; }
 .up { color: var(--jade); }
 .down { color: var(--coral); }
 .eq { color: var(--text-muted); }
@@ -354,6 +377,9 @@ async function putWorkoutType(t) {
   // built-in templates and types found in history don't get re-added on the
   // next launch or import.
   if (t.hidden) record.hidden = true;
+  // Archived types are kept (and still match their past sessions) but aren't
+  // offered on the select screen until unarchived.
+  else if (t.archived) record.archived = true;
   return new Promise((resolve, reject) => {
     const tx = db.transaction(TYPES_STORE, 'readwrite');
     const req = tx.objectStore(TYPES_STORE).put(record);
@@ -373,17 +399,25 @@ async function removeWorkoutTypeRecord(name) {
 }
 
 // Workout types to offer on the select screen: built-ins plus custom ones,
-// minus any the user deleted.
-function visibleWorkoutTypes() {
-  const hidden = new Set(state.customTypes.filter(t => t.hidden).map(t => t.name.toLowerCase()));
+// minus any the user deleted or archived.
+function workoutTypeNames() {
   const all = [...Object.keys(TEMPLATES), ...state.customTypes.filter(t => !t.hidden).map(t => t.name)];
   const seen = new Set();
   return all.filter(n => {
     const k = n.toLowerCase();
-    if (hidden.has(k) || seen.has(k)) return false;
+    if (seen.has(k)) return false;
     seen.add(k);
     return true;
   });
+}
+function typeNameSet(pred) { return new Set(state.customTypes.filter(pred).map(t => t.name.toLowerCase())); }
+function visibleWorkoutTypes() {
+  const hidden = typeNameSet(t => t.hidden), archived = typeNameSet(t => t.archived);
+  return workoutTypeNames().filter(n => !hidden.has(n.toLowerCase()) && !archived.has(n.toLowerCase()));
+}
+function archivedWorkoutTypes() {
+  const hidden = typeNameSet(t => t.hidden), archived = typeNameSet(t => t.archived);
+  return workoutTypeNames().filter(n => !hidden.has(n.toLowerCase()) && archived.has(n.toLowerCase()));
 }
 
 // Register any workout types found in history (e.g. from an import) that
@@ -460,11 +494,13 @@ function importWorkouts() {
         }
       }
       if (Array.isArray(data.workoutTypes)) {
-        const haveTypes = new Set([...Object.keys(TEMPLATES), ...(await getAllWorkoutTypes()).map(t => t.name)].map(n => n.toLowerCase()));
+        // Built-ins count as new here so their archived/deleted state carries
+        // over; a record already on this device always wins.
+        const haveTypes = new Set((await getAllWorkoutTypes()).map(t => t.name.toLowerCase()));
         for (const t of data.workoutTypes) {
           if (!t || typeof t.name !== 'string' || !t.name.trim()) continue;
           if (haveTypes.has(t.name.trim().toLowerCase())) continue;
-          await putWorkoutType({ name: t.name, createdAt: t.createdAt, hidden: !!t.hidden });
+          await putWorkoutType({ name: t.name, createdAt: t.createdAt, hidden: !!t.hidden, archived: !!t.archived });
         }
       }
       const history = await getAllWorkouts();
@@ -1235,10 +1271,16 @@ let state = {
   showNewWorkoutSheet: false,
   newWorkoutName: '',
   editingTypes: false,
+  showArchivedSheet: false,
+  showTimeWheel: false,
+  timeWheelTyping: false,
 };
 
 function setState(partial) {
   Object.assign(state, partial);
+  // Screen-specific sheets never outlive their screen.
+  if (state.screen !== 'logging') { state.showTimeWheel = false; state.timeWheelTyping = false; }
+  if (state.screen !== 'selectType') state.showArchivedSheet = false;
   if (state.screen === 'logging' || state.screen === 'review') saveInProgress();
   render();
 }
@@ -1450,27 +1492,46 @@ async function deleteWorkoutType(name) {
   state.customTypes = await getAllWorkoutTypes();
 }
 
-// Swipe a row left to reveal a Delete button behind it. `forceOpen` shows the
-// button without swiping (the select screen's Edit mode), which also gives
-// keyboard and screen-reader users a way in.
+// Archiving hides a type from the select screen without deleting anything;
+// built-in templates get a record of their own so the flag has somewhere to live.
+async function setWorkoutTypeArchived(name, archived) {
+  const k = name.toLowerCase();
+  const recs = state.customTypes.filter(t => !t.hidden && t.name.toLowerCase() === k);
+  if (archived) {
+    const own = recs.find(t => t.name === name);
+    await putWorkoutType({ name, createdAt: own?.createdAt, archived: true });
+  } else {
+    for (const t of recs) if (t.archived) await putWorkoutType({ name: t.name, createdAt: t.createdAt });
+  }
+  state.customTypes = await getAllWorkoutTypes();
+}
+
+// Swipe a row left to reveal action buttons behind it (rightmost last in
+// `actions`). `forceOpen` shows them without swiping (the select screen's Edit
+// mode), which also gives keyboard and screen-reader users a way in. An
+// action's run() resolves true when it changed the list.
 let openSwipeRow = null;
-function swipeToDelete(content, { label, onDelete, forceOpen = false }) {
-  const REVEAL = 92;
+function swipeActions(content, { actions, forceOpen = false }) {
+  const BTN_W = 86;
+  const REVEAL = BTN_W * actions.length;
   const wrap = h('div', { style: { position: 'relative', overflow: 'hidden', borderRadius: '20px' } });
-  const del = h('button', {
-    'aria-label': label,
-    style: {
-      position: 'absolute', top: '0', right: '0', bottom: '0', width: REVEAL + 'px',
-      background: 'var(--coral)', color: 'var(--accent-ink)', border: 'none',
-      fontSize: '15px', fontWeight: 700, fontFamily: 'var(--font-ui)', cursor: 'pointer',
-    },
-    onClick: async () => {
-      const removed = await onDelete();
-      if (removed) { openSwipeRow = null; setState({}); }
-      else close();
-    },
-  }, 'Delete');
-  wrap.appendChild(del);
+  const btns = actions.map((a, i) => {
+    const b = h('button', {
+      'aria-label': a.label,
+      style: {
+        position: 'absolute', top: '0', bottom: '0', right: ((actions.length - 1 - i) * BTN_W) + 'px', width: BTN_W + 'px',
+        background: a.color, color: 'var(--accent-ink)', border: 'none',
+        fontSize: '15px', fontWeight: 700, fontFamily: 'var(--font-ui)', cursor: 'pointer',
+      },
+      onClick: async () => {
+        const changed = await a.run();
+        if (changed) { openSwipeRow = null; setState({}); }
+        else close();
+      },
+    }, a.text);
+    wrap.appendChild(b);
+    return b;
+  });
 
   const front = h('div', { style: { position: 'relative', transition: 'transform 0.2s ease', touchAction: 'pan-y', background: 'var(--bg)', borderRadius: '20px' } });
   front.appendChild(content);
@@ -1482,8 +1543,10 @@ function swipeToDelete(content, { label, onDelete, forceOpen = false }) {
     front.style.transition = animate ? 'transform 0.2s ease' : 'none';
     front.style.transform = `translateX(${x}px)`;
     const shown = x < 0;
-    del.tabIndex = shown ? 0 : -1;
-    del.setAttribute('aria-hidden', shown ? 'false' : 'true');
+    for (const b of btns) {
+      b.tabIndex = shown ? 0 : -1;
+      b.setAttribute('aria-hidden', shown ? 'false' : 'true');
+    }
   };
   const close = () => { apply(0); if (openSwipeRow === api) openSwipeRow = null; };
   const open = () => {
@@ -1491,8 +1554,20 @@ function swipeToDelete(content, { label, onDelete, forceOpen = false }) {
     apply(-REVEAL); openSwipeRow = api;
   };
   const api = { close };
-  apply(forceOpen ? -REVEAL : 0, false);
-  if (forceOpen) return wrap;
+  if (forceOpen) {
+    // Edit mode: lay the buttons beside a narrowed card rather than sliding
+    // it, so the workout's name stays readable.
+    wrap.style.display = 'flex';
+    front.style.flex = '1'; front.style.minWidth = '0';
+    wrap.appendChild(front);
+    for (const b of btns) {
+      Object.assign(b.style, { position: 'static', flex: '0 0 ' + BTN_W + 'px', fontSize: '14px' });
+      b.tabIndex = 0; b.setAttribute('aria-hidden', 'false');
+      wrap.appendChild(b);
+    }
+    return wrap;
+  }
+  apply(0, false);
 
   let startX = 0, startY = 0, base = 0, dragging = false, tracking = false, suppressClick = false;
   front.addEventListener('pointerdown', (e) => {
@@ -1544,7 +1619,7 @@ function renderSelectType() {
   frag.appendChild(topRow);
   frag.appendChild(h('h1', { style: { fontSize: '32px', marginTop: '6px' } }, 'Select workout'));
   frag.appendChild(h('p', { style: { color: 'var(--text-muted)', fontSize: '15px', margin: '8px 0 22px' } },
-    state.editingTypes ? 'Tap Delete to remove a workout. Past sessions stay in your history.' : 'What are we hitting today?'));
+    state.editingTypes ? 'Archive tucks a workout away until you bring it back; Delete removes it. Past sessions stay in your history either way.' : 'What are we hitting today?'));
 
   const types = visibleWorkoutTypes().sort((a, b) => {
     const lastA = getLastForType(state.history, a);
@@ -1566,18 +1641,14 @@ function renderSelectType() {
     card.appendChild(h('div', { style: { fontSize: '13px', color: 'var(--text-muted)', marginTop: '5px' } },
       last ? `Last: ${new Date(last.date).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })} · ${last.exercises.length} exercises` : 'No sessions yet'));
     if (last?.notes) card.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', marginTop: '5px', fontStyle: 'italic' } }, `"${last.notes}"`));
-    const sessionCount = state.history.filter(w => w.workoutType === type).length;
-    list.appendChild(swipeToDelete(card, {
-      label: `Delete ${type}`,
+    list.appendChild(swipeActions(card, {
       forceOpen: !!state.editingTypes,
-      onDelete: async () => {
-        const msg = sessionCount
-          ? `Delete "${type}"?\n\nIt won't be offered when you start a workout. Your ${sessionCount} past session${sessionCount !== 1 ? 's' : ''} stay in your history and progress.`
-          : `Delete "${type}"?`;
-        if (!confirm(msg)) return false;
-        await deleteWorkoutType(type);
-        return true;
-      },
+      actions: [
+        { text: 'Archive', label: `Archive ${type}`, color: 'var(--blue)',
+          run: async () => { await setWorkoutTypeArchived(type, true); return true; } },
+        { text: 'Delete', label: `Delete ${type}`, color: 'var(--coral)',
+          run: () => confirmDeleteWorkoutType(type) },
+      ],
     }));
   }
   frag.appendChild(list);
@@ -1588,8 +1659,57 @@ function renderSelectType() {
   frag.appendChild(h('button', { className: 'btn btn-ghost', style: { marginTop: '14px', borderStyle: 'dashed' },
     onClick: () => setState({ showNewWorkoutSheet: true, newWorkoutName: '' }) }, '+ New workout'));
 
+  const archivedCount = archivedWorkoutTypes().length;
+  if (archivedCount) {
+    frag.appendChild(h('button', {
+      style: { display: 'block', margin: '18px auto 0', background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '14px', fontWeight: 600, fontFamily: 'var(--font-ui)', padding: '8px 12px', cursor: 'pointer' },
+      onClick: () => setState({ showArchivedSheet: true, editingTypes: false }),
+    }, `Archived workouts (${archivedCount})`));
+  }
+
   if (state.showNewWorkoutSheet) frag.appendChild(renderNewWorkoutSheet());
+  if (state.showArchivedSheet) frag.appendChild(renderArchivedSheet());
   return frag;
+}
+
+async function confirmDeleteWorkoutType(type) {
+  const sessionCount = state.history.filter(w => w.workoutType === type).length;
+  const msg = sessionCount
+    ? `Delete "${type}"?\n\nIt won't be offered when you start a workout. Your ${sessionCount} past session${sessionCount !== 1 ? 's' : ''} stay in your history and progress.`
+    : `Delete "${type}"?`;
+  if (!confirm(msg)) return false;
+  await deleteWorkoutType(type);
+  return true;
+}
+
+function renderArchivedSheet() {
+  const close = () => setState({ showArchivedSheet: false });
+  const names = archivedWorkoutTypes().sort((a, b) => a.localeCompare(b));
+  const body = h('div', {});
+  body.appendChild(h('div', { style: { fontSize: '13px', color: 'var(--text-dim)', marginBottom: '12px', lineHeight: 1.5 } },
+    'Archived workouts aren\'t offered when you start a workout. Their past sessions still count in your history and progress.'));
+  const list = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+  // Close the sheet once the last one is gone, so it never sits there empty.
+  const after = (changed) => { if (changed) setState({ showArchivedSheet: archivedWorkoutTypes().length > 0 }); };
+  for (const type of names) {
+    const last = getLastForType(state.history, type);
+    const count = state.history.filter(w => w.workoutType === type).length;
+    const row = h('div', { className: 'card-sm', style: { display: 'flex', alignItems: 'center', gap: '10px', background: 'var(--surface-alt)' } });
+    const left = h('div', { style: { flex: 1, minWidth: 0 } });
+    left.appendChild(h('div', { style: { fontSize: '16px', fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, type));
+    left.appendChild(h('div', { style: { fontSize: '12px', color: 'var(--text-dim)', marginTop: '3px' } },
+      last ? `${count} session${count !== 1 ? 's' : ''} · last ${new Date(last.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'No sessions'));
+    row.appendChild(left);
+    row.appendChild(h('button', { className: 'btn btn-soft', 'aria-label': `Unarchive ${type}`,
+      style: { width: 'auto', padding: '9px 14px', fontSize: '14px', background: 'var(--jade-soft)', color: 'var(--jade)' },
+      onClick: async () => { await setWorkoutTypeArchived(type, false); after(true); } }, 'Unarchive'));
+    row.appendChild(h('button', { 'aria-label': `Delete ${type}`,
+      style: { background: 'none', border: 'none', color: 'var(--coral)', fontSize: '14px', fontWeight: 600, fontFamily: 'var(--font-ui)', padding: '9px 4px', cursor: 'pointer' },
+      onClick: async () => after(await confirmDeleteWorkoutType(type)) }, 'Delete'));
+    list.appendChild(row);
+  }
+  body.appendChild(list);
+  return renderSheet('Archived workouts', body, { onClose: close });
 }
 
 function renderNewWorkoutSheet() {
@@ -1605,6 +1725,13 @@ function renderNewWorkoutSheet() {
     if (!name) { inp.focus(); return; }
     if (visibleWorkoutTypes().some(t => t.toLowerCase() === name.toLowerCase())) {
       alert('A workout with that name already exists.');
+      return;
+    }
+    const archivedMatch = archivedWorkoutTypes().find(t => t.toLowerCase() === name.toLowerCase());
+    if (archivedMatch) {
+      if (!confirm(`"${archivedMatch}" is in your archive. Unarchive it?`)) return;
+      await setWorkoutTypeArchived(archivedMatch, false);
+      setState({ showNewWorkoutSheet: false, newWorkoutName: '' });
       return;
     }
     // Re-creating a deleted workout: drop its tombstone so it shows again,
@@ -1871,13 +1998,123 @@ function renderEditList() {
 // on every render (which would clobber in-progress edits like the unit toggle).
 let weightSeededExIdx = null;
 // Don't pull focus (and the keyboard) to the logging inputs behind an open sheet.
-function loggingSheetOpen() { return !!(state.showNotesSheet || state.showExercisePicker || state.showExerciseManager); }
+function loggingSheetOpen() { return !!(state.showNotesSheet || state.showExercisePicker || state.showExerciseManager || state.showTimeWheel); }
+
+// ─── Time wheel (timed sets) ───
+// A scroll-snap list in 5s steps: swipe up for more time. Native scrolling
+// gives the flick/momentum. The value moves with whatever row is centred.
+const WHEEL_STEP = 5, WHEEL_ROW = 44, WHEEL_VISIBLE = 5, WHEEL_MAX = 30 * 60;
+function timeWheel({ value, onChange, label }) {
+  const pad = WHEEL_ROW * Math.floor(WHEEL_VISIBLE / 2);
+  // Multiples of 5s, plus the current value itself if it's off the grid (a
+  // stopwatch time like 47s), so opening the wheel never nudges it.
+  const set = new Set();
+  for (let v = WHEEL_STEP; v <= Math.max(WHEEL_MAX, value || 0); v += WHEEL_STEP) set.add(v);
+  if (value > 0) set.add(value);
+  const values = [...set].sort((a, b) => a - b);
+  let idx = Math.max(0, values.indexOf(value));
+
+  const wrap = h('div', { className: 'time-wheel-wrap' });
+  wrap.appendChild(h('div', { className: 'time-wheel-band', style: { top: pad + 'px', height: WHEEL_ROW + 'px' } }));
+  const list = h('div', { className: 'time-wheel', role: 'spinbutton', tabindex: '0', 'aria-label': label,
+    'aria-valuemin': String(values[0]), 'aria-valuemax': String(values[values.length - 1]),
+    style: { height: (WHEEL_ROW * WHEEL_VISIBLE) + 'px' } });
+  list.appendChild(h('div', { 'aria-hidden': 'true', style: { height: pad + 'px' } }));
+  const rows = values.map((v, i) => {
+    const row = h('div', { className: 'time-wheel-row' + (i === idx ? ' sel' : ''), 'aria-hidden': 'true',
+      style: { height: WHEEL_ROW + 'px', lineHeight: WHEEL_ROW + 'px' },
+      onClick: () => goTo(i) }, formatTime(v));
+    list.appendChild(row);
+    return row;
+  });
+  list.appendChild(h('div', { 'aria-hidden': 'true', style: { height: pad + 'px' } }));
+  wrap.appendChild(list);
+
+  const announce = () => {
+    list.setAttribute('aria-valuenow', String(values[idx]));
+    list.setAttribute('aria-valuetext', formatTime(values[idx]));
+  };
+  const select = (i) => {
+    i = Math.max(0, Math.min(values.length - 1, i));
+    if (i === idx) return;
+    rows[idx].classList.remove('sel');
+    rows[i].classList.add('sel');
+    idx = i;
+    announce();
+    onChange(values[idx]);
+  };
+  function goTo(i, smooth = true) {
+    i = Math.max(0, Math.min(values.length - 1, i));
+    list.scrollTo({ top: i * WHEEL_ROW, behavior: smooth ? 'smooth' : 'auto' });
+    select(i);
+  }
+  list.addEventListener('scroll', () => select(Math.round(list.scrollTop / WHEEL_ROW)), { passive: true });
+  list.addEventListener('keydown', (e) => {
+    const jump = { ArrowUp: 1, ArrowDown: -1, PageUp: 12, PageDown: -12 }[e.key];
+    if (jump) { e.preventDefault(); goTo(idx + jump); }
+    else if (e.key === 'Home') { e.preventDefault(); goTo(0); }
+    else if (e.key === 'End') { e.preventDefault(); goTo(values.length - 1); }
+  });
+  announce();
+  // scrollTop only takes once the sheet is in the document.
+  requestAnimationFrame(() => { list.scrollTop = idx * WHEEL_ROW; });
+  return wrap;
+}
+
+function renderTimeWheelSheet({ setLbl, hint }) {
+  const close = () => setState({ showTimeWheel: false, timeWheelTyping: false });
+  const body = h('div', {});
+  if (state.timeWheelTyping) {
+    // Escape hatch for long or exact times (a 45-minute ride is a lot of notches).
+    const err = h('div', { role: 'status', style: { fontSize: '13px', fontWeight: 600, color: 'var(--coral)', marginTop: '8px', display: 'none' } });
+    const inp = h('input', { className: 'input', type: 'text', inputMode: 'text', id: 'set-time-input',
+      placeholder: 'e.g. 1m15s, 45:00 or 75', 'aria-label': `${setLbl} time`,
+      autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'done',
+      style: { padding: '10px 16px', textAlign: 'center', fontSize: '26px', fontFamily: 'var(--font-disp)' } });
+    inp.value = state.inputVal || '';
+    const done = () => {
+      const v = parseTimeInput(inp.value || '');
+      if (v == null || v <= 0) {
+        err.textContent = inp.value.trim() ? `Couldn't read "${inp.value.trim()}". Try 45, 45s, 1:15 or 1m15s.` : 'Enter a time first.';
+        err.style.display = 'block';
+        inp.focus();
+        return;
+      }
+      setState({ inputVal: formatTime(v), inputError: null, showTimeWheel: false, timeWheelTyping: false });
+    };
+    inp.addEventListener('input', () => { err.style.display = 'none'; });
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); done(); } });
+    body.appendChild(inp);
+    body.appendChild(err);
+    body.appendChild(h('button', { className: 'btn btn-primary', style: { marginTop: '14px' }, onClick: done }, 'Done'));
+    body.appendChild(h('button', { className: 'btn btn-ghost', style: { marginTop: '8px', border: 'none' },
+      onClick: () => setState({ timeWheelTyping: false }) }, 'Back to the dial'));
+    setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  } else {
+    let cur = parseTimeInput(state.inputVal || '');
+    if (!(cur > 0)) {
+      // Nothing entered yet: start on last session's time for this set (or
+      // 30s), and take it as the value — what's centred is what gets logged.
+      cur = hint > 0 ? hint : 30;
+      state.inputVal = formatTime(cur);
+    }
+    body.appendChild(h('div', { style: { fontSize: '13px', color: 'var(--text-dim)', textAlign: 'center', marginBottom: '6px' } },
+      'Swipe up for more time, down for less'));
+    body.appendChild(timeWheel({ value: cur, label: `${setLbl} time`,
+      onChange: (v) => { state.inputVal = formatTime(v); state.inputError = null; } }));
+    body.appendChild(h('button', { className: 'btn btn-primary', onClick: close }, 'Done'));
+    body.appendChild(h('button', { className: 'btn btn-ghost', style: { marginTop: '8px', border: 'none' },
+      onClick: () => setState({ timeWheelTyping: true }) }, 'Type a time instead'));
+  }
+  return renderSheet(setLbl + ' · time', body, { onClose: close });
+}
 function renderLogging() {
   const { exerciseList, exIdx, setIdx, results, weight, weightUnit, weightConfirmed, inputVal, history } = state;
   const ex = exerciseList[exIdx];
   const result = results[exIdx];
   const isWeighted = ex.type === 'weighted';
   const isTimed = ex.type === 'timed';
+  let sheetForTime = null;
 
   const hist = getExHistory(history, ex.name);
   const lastData = hist.length > 0 ? hist[hist.length - 1] : null;
@@ -2169,15 +2406,19 @@ function renderLogging() {
       // Keep a stopwatch-filled (or typed) value across re-renders; only seed
       // from the previous set when there's nothing entered yet.
       if (!state.inputVal) state.inputVal = initialStr;
-      const inp = h('input', { className: 'input', type: 'text', inputMode: 'text', id: 'set-time-input',
-        placeholder: 'e.g. 1m15s or 75', 'aria-label': `${setLbl} time`,
-        autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'done',
-        value: state.inputVal,
-        style: { marginTop: '10px', padding: '10px 16px', textAlign: 'center', fontSize: '26px', fontFamily: 'var(--font-disp)' } });
-      inp.addEventListener('input', (e) => { state.inputVal = e.target.value; clearErr(); });
-      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); logSetAction(); } });
-      inp.addEventListener('focus', () => inp.select());
-      block.appendChild(inp);
+      // Tap to open the time wheel (typing lives inside it as a fallback).
+      const secs = parseTimeInput(state.inputVal || '');
+      const shownTime = secs > 0 ? formatTime(secs) : (state.inputVal || '');
+      const timeBtn = h('button', { className: 'input time-field' + (shownTime ? '' : ' time-field-empty'), id: 'set-time-button',
+        'aria-label': shownTime ? `${setLbl} time: ${shownTime}. Tap to change` : `${setLbl} time: not set. Tap to set`,
+        style: { marginTop: '10px', padding: '10px 16px', minHeight: '56px' },
+        onClick: () => setState({ showTimeWheel: true, timeWheelTyping: false, inputError: null }),
+      }, shownTime || 'Tap to set time');
+      const chev = h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', color: 'var(--text-dim)' } });
+      chev.appendChild(sv('svg', { width: '14', height: '20', viewBox: '0 0 14 20', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+        sv('path', { d: 'M3 7l4-4 4 4M3 13l4 4 4-4' })));
+      timeBtn.appendChild(chev);
+      block.appendChild(timeBtn);
 
       // Stopwatch: start runs a 5s lead-in, pause fills the time input,
       // Log set records it.
@@ -2235,8 +2476,10 @@ function renderLogging() {
         stopwatchTimer = setInterval(() => { swDisplay.textContent = fmtStopwatch(stopwatchElapsed()); }, 250);
       }
 
-      // Don't pop the keyboard while the stopwatch is in use
-      if (!stopwatch.running && !counting && stopwatch.elapsedMs === 0 && !loggingSheetOpen()) setTimeout(() => inp.focus(), 50);
+      if (state.showTimeWheel) {
+        const lastV = lastSets[targetIdx];
+        sheetForTime = renderTimeWheelSheet({ setLbl, hint: typeof lastV === 'number' ? lastV : null });
+      }
     } else {
       // Seed from the previous set only when nothing has been entered yet, so
       // re-renders (history toggle, exercise list, notes sheet) keep the reps.
@@ -2356,6 +2599,7 @@ function renderLogging() {
   if (state.showExerciseManager) frag.appendChild(renderExerciseManagerSheet());
   if (state.showNotesSheet) frag.appendChild(renderNotesSheet());
   if (state.showExercisePicker) frag.appendChild(renderExercisePicker());
+  if (sheetForTime) frag.appendChild(sheetForTime);
 
   return frag;
 }
@@ -2476,7 +2720,7 @@ function logSetAction() {
     if (value === null || value <= 0) {
       setState({ inputVal: raw || '', inputError: (raw || '').trim()
         ? `Couldn't read "${raw.trim()}". Try 45, 45s, 1:15 or 1m15s.`
-        : 'Enter a time first, or use the stopwatch.' });
+        : 'Set a time first (tap the time), or use the stopwatch.' });
       return;
     }
   } else {

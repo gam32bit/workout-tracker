@@ -36,7 +36,13 @@ Drive with Playwright (`chromium` at `/opt/pw-browsers/chromium` on remote runne
   today included) on its own line instead of `=`.
 - Logged set boxes on the logging board are buttons (`Set 1: 13. Tap to
   redo`); tapping one enters redo mode (eyebrow "Redo set N", **Save set N**
-  / **Cancel**, Undo hidden). Timed input has `id="set-time-input"`.
+  / **Cancel**, Undo hidden).
+- Timed sets have no inline text field: `#set-time-button` opens a sheet
+  with a `role=spinbutton` scroll-snap wheel (44px rows, 5s steps, swipe up
+  = more; ArrowUp/Down ±5s; `aria-valuenow` = seconds). The wheel includes an
+  off-grid current value (e.g. a 2s stopwatch time) so opening it never
+  rounds. "Type a time instead" in the sheet shows `#set-time-input`. Done
+  is `getByRole('button', { name: 'Done', exact: true })`.
 - Log set never no-ops silently: 0 reps or an unreadable time shows a
   `[role=status]` error under the input.
 - The workout date defaults to the session's `startedAt` (stored in the
@@ -51,9 +57,13 @@ Drive with Playwright (`chromium` at `/opt/pw-browsers/chromium` on remote runne
 - The exercise list during logging is a bottom sheet opened from the "Up
   next" row — its accessible name contains "Open exercise list".
 - Screenshot after ~450ms: screens fade in, so an immediate capture is dimmed.
-- Workout types are deleted via swipe-left or **Edit** on Select workout
-  (buttons labeled "Delete <name>", behind a `confirm()`); they're stored as
-  `hidden: true` tombstones in the `workoutTypes` store.
+- Workout types are archived or deleted via swipe-left or **Edit** on Select
+  workout (buttons "Archive <name>" — no confirm — and "Delete <name>",
+  behind a `confirm()`). Deletes are `hidden: true` tombstones, archives are
+  `archived: true` records, in the `workoutTypes` store. "Archived workouts
+  (N)" under "+ New workout" opens a sheet with "Unarchive <name>" /
+  "Delete <name>". Creating a workout with an archived name offers to
+  unarchive it.
 - The weight field accepts a trailing unit ("45 lbs", "20kg") and shows an
   inline error (`[role=status]`) instead of silently ignoring bad input.
 - Single-side (`bilateral`) non-timed exercises show an **Uneven sides**
